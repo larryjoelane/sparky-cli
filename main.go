@@ -392,7 +392,7 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 		case req.Project != "":
 			proj, err = projects.Get(req.Project)
 		case req.NewProject != "":
-			proj, made, err = projects.Open(req.NewProject, prof.Name, req.Folder) // a named session goes under the focused folder, if given
+			proj, made, err = projects.Open(req.NewProject, prof.Name, req.Folder) // placed by sessionPlace
 		case prof.Run != "":
 			proj, err = projects.ForDir(dir)
 		}
@@ -441,6 +441,11 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 			return
 		}
 		writeJSON(w, map[string]any{"dir": contextDir(), "projects": list})
+	})
+	// Where a new named session would go from the given folder, and the name to suggest.
+	mux.HandleFunc("GET /api/place", func(w http.ResponseWriter, r *http.Request) {
+		base, name := sessionPlace(r.URL.Query().Get("folder"), ws.Root())
+		writeJSON(w, map[string]any{"base": base, "name": name})
 	})
 	mux.HandleFunc("PATCH /api/projects", func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ ID, Name string }

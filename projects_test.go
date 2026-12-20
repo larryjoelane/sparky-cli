@@ -32,6 +32,34 @@ func TestCommandName(t *testing.T) {
 	}
 }
 
+// Launching from inside an agent folder must land beside it, however often it is repeated.
+func TestSessionsNeverNest(t *testing.T) {
+	tmp := t.TempDir()
+	cfg = Config{ContextDir: filepath.Join(tmp, "ctx"), Custom: []string{"codex --x"},
+		Profiles: []Profile{{Name: "Shell"}, {Name: "Claude", Run: "claude"}, {Name: "Antigravity", Run: "agy"}}}
+	ps, repo := &Projects{}, filepath.Join(tmp, "app")
+	focus := repo // a shell in the repo is focused first
+	for _, agent := range []string{"Claude", "Antigravity", "Antigravity", "codex", "Claude", "Antigravity"} {
+		_, name := sessionPlace(focus, repo)
+		p, _, err := ps.Open(name, agent, focus)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := filepath.Join(repo, "app", strings.ToLower(agent)); p.Path != want {
+			t.Fatalf("%s from %s: %s, want %s", agent, focus, p.Path, want)
+		}
+		focus = p.Path
+	}
+	// another name from an agent folder goes beside the first name
+	if p, _, err := ps.Open("other", "Antigravity", focus); err != nil || p.Path != filepath.Join(repo, "other", "antigravity") {
+		t.Fatalf("other name: %v %v", p.Path, err)
+	}
+	// nothing focused: the context folder, with a name that stays the same
+	if base, name := sessionPlace("", repo); base != filepath.Join(tmp, "ctx") || name != "app" {
+		t.Fatalf("no focus: %s %s", base, name)
+	}
+}
+
 // Drives the HTTP API end to end with real terminals.
 func TestAgentSessionsBelongToProjects(t *testing.T) {
 	tmp := t.TempDir()

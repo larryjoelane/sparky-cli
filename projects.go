@@ -117,25 +117,62 @@ func (ps *Projects) Get(id string) (Project, error) {
 	return Project{}, errors.New("no such project")
 }
 
+// sessionPlace decides where a named agent session goes: in <base>/<name>/<agent>.
+// folder is the focused session's folder, or empty for the context folder. When
+// folder is itself an agent folder (<base>/<name>/<agent>), its own base and name
+// are returned, so another agent lands beside it and never inside it. name is the
+// suggested name; accepting it opens the same place every time.
+func sessionPlace(folder, root string) (base, name string) {
+	if folder == "" {
+		return contextDir(), folderName(filepath.Base(root))
+	}
+	folder = filepath.Clean(folder)
+	if isAgentFolder(filepath.Base(folder)) {
+		named := filepath.Dir(folder)
+		if parent := filepath.Dir(named); parent != named {
+			return parent, filepath.Base(named)
+		}
+	}
+	return folder, folderName(filepath.Base(folder))
+}
+
+// agentFolder is the name of the folder an agent's sessions run in.
+func agentFolder(agent string) string { return folderName(strings.ToLower(agent)) }
+
+// isAgentFolder reports whether name is the folder of a configured agent or of
+// a recently used custom command.
+func isAgentFolder(name string) bool {
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+	for _, p := range cfg.Profiles {
+		if p.Run != "" && strings.EqualFold(name, agentFolder(p.Name)) {
+			return true
+		}
+	}
+	for _, c := range cfg.Custom {
+		if strings.EqualFold(name, agentFolder(commandName(c))) {
+			return true
+		}
+	}
+	return false
+}
+
 // Open returns the project for an agent session named name. The session lives
-// in <context folder>/<name>/<agent>. An existing folder is reused, so starting
+// in <base>/<name>/<agent>, with base chosen by sessionPlace. An existing folder is reused, so starting
 // the same agent under the same name opens the same place; missing folders are
 // created. created lists the folders this call made, deepest first, so the
 // caller can remove them again if the launch fails. The project is only listed
 // once Touch is called, after its first session has started.
-// base is the folder to create the name folder in; empty means the context folder.
-func (ps *Projects) Open(name, agent, base string) (p Project, created []string, err error) {
+// folder is the focused session's folder; empty means the context folder.
+func (ps *Projects) Open(name, agent, folder string) (p Project, created []string, err error) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	list, err := ps.load()
 	if err != nil { // don't make folders we can't record
 		return Project{}, nil, err
 	}
-	root := base
-	if root == "" {
-		root = contextDir()
-	}
-	dir := filepath.Join(root, folderName(name), folderName(strings.ToLower(agent)))
+	root, _ := sessionPlace(folder, "")
+	dir := filepath.Join(root, folderName(name), agentFolder(agent))
 	for _, q := range list {
 		if samePath(q.Path, dir) {
 			p = q
@@ -155,7 +192,7 @@ func (ps *Projects) Open(name, agent, base string) (p Project, created []string,
 		}
 		return p, nil, nil
 	}
-	// Remember each missing folder between dir and the context folder.
+	// Remember each missing folder between dir and root.
 	for d := dir; d != root && filepath.Dir(d) != d; d = filepath.Dir(d) {
 		if _, err := os.Stat(d); err == nil {
 			break

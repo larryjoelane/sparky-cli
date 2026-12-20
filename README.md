@@ -42,7 +42,7 @@ This also copies the new exe to `%USERPROFILE%\.local\bin`, so close Sparky Term
 
 ## Sessions
 
-Starting an agent from a **+** menu asks for a name and runs the agent in `<base>/<name>/<agent>`. The base is the focused session's folder when there is one, and otherwise the context folder (`~/sparky` by default). The agent folder is named after the profile, for example `claude` or `antigravity`. If that folder already exists, the agent opens in it. Otherwise Sparky creates it, along with the name folder if needed. Press Enter to accept the suggested name.
+Starting an agent from a **+** menu asks for a name and runs the agent in `<base>/<name>/<agent>`. The base is the focused session's folder when there is one, and otherwise the context folder (`~/sparky` by default). If the focused session is already in an agent folder, the new one goes beside it: from `app/claude`, Antigravity opens in `app/antigravity`. The agent folder is named after the profile, for example `claude` or `antigravity`. If that folder already exists, the agent opens in it. Otherwise Sparky creates it, along with the name folder if needed. Press Enter to accept the suggested name, which stays the same for the same place, so it reopens the existing session folder.
 
 Every project is listed under **Sessions** in the sidebar, including after a restart. A green dot means something is running in it.
 

@@ -583,9 +583,11 @@ const Projects = {
     showMenu($('#ctx'), x, y, items);
   },
   async askName(agent) {
-    const d = new Date(), z = (n) => String(n).padStart(2, '0');
-    const def = `${agent}-${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}`.toLowerCase().replace(/\s+/g, '-');
-    const name = await promptModal(`Name for the new ${agent} project`, def);
+    // The server picks the place and a stable name, so accepting it reopens the same folder.
+    let at;
+    try { at = await api('GET', '/api/place?folder=' + encodeURIComponent(Terms.cur?.cwd || '')); }
+    catch (err) { toast(err.message, true); return; }
+    const name = await promptModal(`Name for the ${agent} session (in ${at.base})`, at.name);
     if (!name) Focus.back();
     return name;
   },
@@ -645,14 +647,14 @@ const Terms = {
     const name = await Projects.askName(prof.name);
     if (name) return this.create(profile, { newProject: name });
   },
-  // at: { cwd } (relative to the open folder), { project } or { newProject }, plus an optional custom { run }
+  // at: { cwd } (relative to the open folder), { folder } (absolute), { project } or { newProject }, plus an optional custom { run }
   async create(profile = 0, at = {}) {
     const prof = (S.config.profiles || [])[profile];
     const dims = this.estimate();
     // Unless an existing project or a folder inside the open folder is asked for, a new session starts in the focused session's folder.
     // For a new named session, that folder is where the name folder is created.
     const body = { profile, ...at, cols: dims.cols, rows: dims.rows };
-    if (!at.project && !at.cwd && this.cur?.cwd) body.folder = this.cur.cwd;
+    if (!at.project && !at.cwd && !at.folder && this.cur?.cwd) body.folder = this.cur.cwd;
     let info;
     try { info = await api('POST', '/api/term', body); }
     catch (err) { toast('Could not start terminal: ' + err.message, true); return; }
@@ -763,6 +765,7 @@ const Terms = {
       if (!Projects.get(t.project)) { toast('This session was removed from the list, so it can\'t be restarted.', true); return; }
       at.project = t.project;
     }
+    else if (t.cwd) at.folder = t.cwd; // closing t focuses another tab, whose folder must not be used
     if (t.run) at.run = t.run;
     this.close(t);
     const n = await this.create(t.run ? profIdx : Math.max(0, profIdx), at);
