@@ -123,14 +123,18 @@ func (ps *Projects) Get(id string) (Project, error) {
 // created. created lists the folders this call made, deepest first, so the
 // caller can remove them again if the launch fails. The project is only listed
 // once Touch is called, after its first session has started.
-func (ps *Projects) Open(name, agent string) (p Project, created []string, err error) {
+// base is the folder to create the name folder in; empty means the context folder.
+func (ps *Projects) Open(name, agent, base string) (p Project, created []string, err error) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	list, err := ps.load()
 	if err != nil { // don't make folders we can't record
 		return Project{}, nil, err
 	}
-	root := contextDir()
+	root := base
+	if root == "" {
+		root = contextDir()
+	}
 	dir := filepath.Join(root, folderName(name), folderName(strings.ToLower(agent)))
 	for _, q := range list {
 		if samePath(q.Path, dir) {

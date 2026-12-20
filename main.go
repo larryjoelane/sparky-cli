@@ -346,6 +346,7 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 		var req struct {
 			Profile    int
 			Cwd        string // workspace-relative folder to start in
+			Folder     string // absolute folder to start in (for example, the focused session's); wins over Cwd
 			Project    string // id of the project to start in
 			NewProject string // name of a project to create and start in
 			Run        string // custom command, instead of the profile's
@@ -371,7 +372,14 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 			}
 		}
 		dir := ws.Root()
-		if req.Cwd != "" {
+		if req.Folder != "" {
+			// An explicit folder is used as given, even outside the workspace.
+			if st, err := os.Stat(req.Folder); err != nil || !st.IsDir() {
+				httpErr(w, fmt.Errorf("folder not found: %s", req.Folder))
+				return
+			}
+			dir = filepath.Clean(req.Folder)
+		} else if req.Cwd != "" {
 			if p, err := ws.Resolve(req.Cwd); err == nil {
 				dir = p
 			}
@@ -384,7 +392,7 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 		case req.Project != "":
 			proj, err = projects.Get(req.Project)
 		case req.NewProject != "":
-			proj, made, err = projects.Open(req.NewProject, prof.Name)
+			proj, made, err = projects.Open(req.NewProject, prof.Name, req.Folder) // a named session goes under the focused folder, if given
 		case prof.Run != "":
 			proj, err = projects.ForDir(dir)
 		}
@@ -393,7 +401,10 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 			return
 		}
 		if proj.ID != "" {
-			dir = proj.Path
+			// A project's stored path applies unless an explicit folder was given (a new named session is created under it).
+			if req.Folder == "" || req.NewProject != "" {
+				dir = proj.Path
+			}
 			if st, err := os.Stat(dir); err != nil || !st.IsDir() {
 				httpErr(w, fmt.Errorf("folder not found: %s", dir))
 				return

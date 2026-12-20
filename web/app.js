@@ -649,8 +649,12 @@ const Terms = {
   async create(profile = 0, at = {}) {
     const prof = (S.config.profiles || [])[profile];
     const dims = this.estimate();
+    // Unless an existing project or a folder inside the open folder is asked for, a new session starts in the focused session's folder.
+    // For a new named session, that folder is where the name folder is created.
+    const body = { profile, ...at, cols: dims.cols, rows: dims.rows };
+    if (!at.project && !at.cwd && this.cur?.cwd) body.folder = this.cur.cwd;
     let info;
-    try { info = await api('POST', '/api/term', { profile, ...at, cols: dims.cols, rows: dims.rows }); }
+    try { info = await api('POST', '/api/term', body); }
     catch (err) { toast('Could not start terminal: ' + err.message, true); return; }
     const t = this.attach(info, prof?.name);
     this.activate(t);
@@ -662,7 +666,7 @@ const Terms = {
     return { cols: Math.max(40, Math.floor((r.width - 16) / (fs * 0.6))), rows: Math.max(10, Math.floor((r.height - 8) / (fs * 1.2))) };
   },
   attach(info, profileName) {
-    const t = { id: info.id, name: info.name || profileName || 'Shell', title: '', exited: !!info.exited, project: info.project || '', run: info.run || '' };
+    const t = { id: info.id, name: info.name || profileName || 'Shell', title: '', exited: !!info.exited, project: info.project || '', run: info.run || '', cwd: info.cwd || '' };
     t.el = h('div', 'term');
     t.label = h('div', 'label');
     t.box = h('div', 'xt');
