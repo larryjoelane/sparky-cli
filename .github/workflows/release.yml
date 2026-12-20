@@ -1,0 +1,85 @@
+name: release
+
+# Builds sparky.exe and publishes a GitHub release when a version tag such as
+# v1.2.0 is pushed. Can also be started by hand from the Actions tab.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and release, e.g. v1.2.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Set up Go from go.mod
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # cgo needs a C compiler. WebView2 is used through cgo, so MinGW gcc
+      # from MSYS2 is installed and put on PATH for later steps.
+      - name: Install MinGW gcc (MSYS2 UCRT64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          path-type: inherit
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - name: Check toolchain
+        shell: bash
+        run: |
+          go version
+          gcc --version | head -1
+
+      - name: Run tests
+        env:
+          CGO_ENABLED: "1"
+        run: go test ./...
+
+      # Same flags as build.cmd, minus the local copy to %USERPROFILE%.
+      - name: Build sparky.exe
+        env:
+          CGO_ENABLED: "1"
+        shell: bash
+        run: |
+          mkdir -p dist
+          go build -trimpath -ldflags="-s -w -H windowsgui" -o dist/sparky.exe .
+
+      - name: Package
+        shell: bash
+        run: |
+          cd dist
+          cp ../LICENSE ../README.md .
+          VERSION="${TAG#v}"
+          ZIP="sparky-${VERSION}-windows-amd64.zip"
+          powershell -NoProfile -Command "Compress-Archive -Path sparky.exe,LICENSE,README.md -DestinationPath '$ZIP' -Force"
+          sha256sum "$ZIP" sparky.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub release
+        shell: bash
+        run: |
+          gh release create "$TAG" \
+            --title "Sparky Terminal $TAG" \
+            --generate-notes \
+            dist/sparky-*-windows-amd64.zip \
+            dist/sparky.exe \
+            dist/SHA256SUMS.txt
