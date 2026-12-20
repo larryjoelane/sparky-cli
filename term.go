@@ -145,9 +145,16 @@ func (m *TermManager) KillAll() {
 		ids = append(ids, id)
 	}
 	m.mu.Unlock()
+	// At the same time, since closing a stuck shell takes a moment.
+	var wg sync.WaitGroup
 	for _, id := range ids {
-		m.Kill(id)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m.Kill(id)
+		}()
 	}
+	wg.Wait()
 }
 
 // ServeWS attaches a websocket view to a session. Binary frames carry terminal
