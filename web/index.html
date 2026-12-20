@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sparky Terminal</title>
+<link rel="stylesheet" href="vendor/xterm.css">
+<link rel="stylesheet" href="vendor/cm/codemirror.css">
+<link rel="stylesheet" href="vendor/cm/dialog.css">
+<link rel="stylesheet" href="vendor/cm/material-darker.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <div class="side-head">
+      <button id="rootBtn" class="root" title="Change folder (Ctrl+O)"></button>
+      <button id="newFileBtn" class="icon" title="New file">+</button>
+      <button id="refreshBtn" class="icon" title="Refresh">&#x21bb;</button>
+    </div>
+    <div class="sess-head">
+      <span class="grow">Sessions</span>
+      <button id="newSessBtn" class="icon" title="New agent session">+</button>
+    </div>
+    <div id="sessions"></div>
+    <div class="search">
+      <input id="search" placeholder="Search files  (Ctrl+P)" spellcheck="false" autocomplete="off">
+      <div class="search-opts">
+        <button id="modeFiles" class="seg on" title="Find files by name (Ctrl+P)">Files</button>
+        <button id="modeText" class="seg" title="Search inside files (Ctrl+Shift+F)">Text</button>
+        <span class="grow"></span>
+        <button id="optCase" class="seg small" title="Match case">Aa</button>
+        <button id="optRegex" class="seg small" title="Regex">.*</button>
+      </div>
+    </div>
+    <div id="tree" class="list" tabindex="0"></div>
+    <div id="results" class="list hidden" tabindex="0"></div>
+  </aside>
+  <div id="sideSplit" class="vsplit"></div>
+  <main id="main">
+    <section id="editorPane" class="hidden">
+      <div class="tabs" id="edTabs"></div>
+      <div id="editors"></div>
+    </section>
+    <div id="mainSplit" class="hsplit hidden"></div>
+    <section id="termPane">
+      <div class="tabs" id="termTabs">
+        <div id="termTabList" class="tablist"></div>
+        <span class="grow"></span>
+        <button id="gridBtn" class="icon" title="Tile all terminals (Ctrl+Shift+G)">&#x25a6;</button>
+        <div class="newterm">
+          <button id="newTermBtn" class="icon" title="New terminal (Ctrl+Shift+`)">+</button>
+          <button id="profileBtn" class="icon caret" title="Launch profile">&#x25be;</button>
+          <div id="profileMenu" class="menu hidden"></div>
+        </div>
+      </div>
+      <div id="terms"></div>
+    </section>
+  </main>
+</div>
+<div id="ctx" class="menu hidden"></div>
+<div id="modal" class="hidden"><div class="box"><div id="modalLabel"></div><input id="modalInput" spellcheck="false"><div id="modalHint"></div></div></div>
+<div id="toast" class="hidden"></div>
+
+<script src="vendor/xterm.js"></script>
+<script src="vendor/addon-fit.js"></script>
+<script src="vendor/addon-web-links.js"></script>
+<script src="vendor/addon-search.js"></script>
+<script src="vendor/addon-webgl.js"></script>
+<script src="vendor/addon-unicode11.js"></script>
+<script src="vendor/cm/codemirror.js"></script>
+<script src="vendor/cm/simple.js"></script>
+<script src="vendor/cm/searchcursor.js"></script>
+<script src="vendor/cm/dialog.js"></script>
+<script src="vendor/cm/search.js"></script>
+<script src="vendor/cm/jump-to-line.js"></script>
+<script src="vendor/cm/matchbrackets.js"></script>
+<script src="vendor/cm/closebrackets.js"></script>
+<script src="vendor/cm/javascript.js"></script>
+<script src="vendor/cm/go.js"></script>
+<script src="vendor/cm/python.js"></script>
+<script src="vendor/cm/css.js"></script>
+<script src="vendor/cm/xml.js"></script>
+<script src="vendor/cm/htmlmixed.js"></script>
+<script src="vendor/cm/markdown.js"></script>
+<script src="vendor/cm/yaml.js"></script>
+<script src="vendor/cm/shell.js"></script>
+<script src="vendor/cm/clike.js"></script>
+<script src="vendor/cm/sql.js"></script>
+<script src="vendor/cm/rust.js"></script>
+<script src="vendor/cm/powershell.js"></script>
+<script src="vendor/cm/dockerfile.js"></script>
+<script src="vendor/cm/toml.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
