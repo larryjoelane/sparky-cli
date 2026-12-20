@@ -42,15 +42,15 @@ This also copies the new exe to `%USERPROFILE%\.local\bin`, so close Sparky Term
 
 ## Sessions
 
-Starting an agent from a **+** menu asks for a name and runs the agent in `<base>/<name>/<agent>`. The base is the focused session's folder when there is one, and otherwise the context folder (`~/sparky` by default). If the focused session is already in an agent folder, the new one goes beside it: from `app/claude`, Antigravity opens in `app/antigravity`. The agent folder is named after the profile, for example `claude` or `antigravity`. If that folder already exists, the agent opens in it. Otherwise Sparky creates it, along with the name folder if needed. Press Enter to accept the suggested name, which stays the same for the same place, so it reopens the existing session folder.
+Starting an agent from a **+** menu asks for a folder and runs the agent in exactly that folder. It suggests the open folder, so press Enter to use it, or type or pick another one. A relative path starts at the open folder. Sparky never adds subfolders of its own, and it asks before creating a folder that doesn't exist. Several agents can run in the same folder.
 
-Every project is listed under **Sessions** in the sidebar, including after a restart. A green dot means something is running in it.
+Every folder you start an agent in is listed under **Sessions** in the sidebar, including after a restart. A green dot means something is running in it.
 
 - **Right-click** a session to launch Claude, Antigravity, any other profile, or a custom command in the same folder. You can also open a shell there, show its files in the sidebar, rename it, or remove it from the list. Removing never deletes files, and renaming doesn't rename the folder.
 - **Click** a session to go to its running terminal, or to open the launch menu if nothing is running.
 - To run an agent in an **existing folder**, such as a repo, right-click that folder in the file tree, or the empty space below the tree for the open folder itself. It's added to Sessions too.
 
-The list is stored in `projects.json` in the context folder.
+The list is stored in `projects.json` in the context folder (`contextDir` in the config, `~/sparky` by default).
 
 ## Keys
 

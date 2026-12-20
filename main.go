@@ -41,7 +41,7 @@ type Config struct {
 	Profiles   []Profile `json:"profiles"`
 	LastRoot   string    `json:"lastRoot"`
 	Recent     []string  `json:"recent"`
-	ContextDir string    `json:"contextDir"`     // where projects for new agent sessions are created
+	ContextDir string    `json:"contextDir"`     // where the list of agent sessions is kept
 	Custom     []string  `json:"customCommands"` // recently used custom commands
 }
 
@@ -71,8 +71,15 @@ func loadConfig() {
 		ContextDir: "~/sparky",
 	}
 	if b, err := os.ReadFile(cfgPath); err == nil {
+		// Decoding onto the default profiles would leak their fields, such as
+		// Resume, into the user's profiles at the same position.
+		defaults := cfg.Profiles
+		cfg.Profiles = nil
 		if err := json.Unmarshal(b, &cfg); err != nil {
 			log.Printf("config %s: %v", cfgPath, err)
+		}
+		if cfg.Profiles == nil {
+			cfg.Profiles = defaults
 		}
 	}
 	saveConfig()
@@ -205,11 +212,7 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 	mux.HandleFunc("POST /api/root", func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Path string }
 		json.NewDecoder(r.Body).Decode(&req)
-		p := expandHome(strings.Trim(strings.TrimSpace(req.Path), `"`))
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(ws.Root(), p)
-		}
-		if err := ws.SetRoot(p); err != nil {
+		if err := ws.SetRoot(ws.Folder(req.Path)); err != nil {
 			httpErr(w, err)
 			return
 		}
@@ -346,9 +349,9 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 		var req struct {
 			Profile    int
 			Cwd        string // workspace-relative folder to start in
-			Folder     string // absolute folder to start in (for example, the focused session's); wins over Cwd
-			Project    string // id of the project to start in
-			NewProject string // name of a project to create and start in
+			Folder     string // folder to start in, used exactly as given even outside the workspace; wins over Cwd
+			Create     bool   // create Folder if it doesn't exist
+			Project    string // id of the project to start in; wins over Folder and Cwd
 			Run        string // custom command, instead of the profile's
 			Cols, Rows int
 		}
@@ -373,26 +376,22 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 		}
 		dir := ws.Root()
 		if req.Folder != "" {
-			// An explicit folder is used as given, even outside the workspace.
-			if st, err := os.Stat(req.Folder); err != nil || !st.IsDir() {
-				httpErr(w, fmt.Errorf("folder not found: %s", req.Folder))
+			dir = ws.Folder(req.Folder)
+		} else if req.Cwd != "" {
+			p, err := ws.Resolve(req.Cwd)
+			if err != nil {
+				httpErr(w, err)
 				return
 			}
-			dir = filepath.Clean(req.Folder)
-		} else if req.Cwd != "" {
-			if p, err := ws.Resolve(req.Cwd); err == nil {
-				dir = p
-			}
+			dir = p
 		}
 		// Every agent session belongs to a project.
 		var proj Project
-		var made []string // folders this request created, deepest first
 		var err error
 		switch {
 		case req.Project != "":
 			proj, err = projects.Get(req.Project)
-		case req.NewProject != "":
-			proj, made, err = projects.Open(req.NewProject, prof.Name, req.Folder) // placed by sessionPlace
+			dir = proj.Path
 		case prof.Run != "":
 			proj, err = projects.ForDir(dir)
 		}
@@ -400,21 +399,18 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 			httpErr(w, err)
 			return
 		}
-		if proj.ID != "" {
-			// A project's stored path applies unless an explicit folder was given (a new named session is created under it).
-			if req.Folder == "" || req.NewProject != "" {
-				dir = proj.Path
-			}
-			if st, err := os.Stat(dir); err != nil || !st.IsDir() {
-				httpErr(w, fmt.Errorf("folder not found: %s", dir))
+		if req.Create && req.Project == "" {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				httpErr(w, err)
 				return
 			}
 		}
+		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+			httpErr(w, fmt.Errorf("folder not found: %s", dir))
+			return
+		}
 		s, err := terms.Start(prof.Name, shell, dir, prof.Run, proj.ID, req.Cols, req.Rows)
 		if err != nil {
-			for _, d := range made {
-				os.Remove(d) // only succeeds while still empty
-			}
 			httpErr(w, err)
 			return
 		}
@@ -442,10 +438,19 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 		}
 		writeJSON(w, map[string]any{"dir": contextDir(), "projects": list})
 	})
-	// Where a new named session would go from the given folder, and the name to suggest.
-	mux.HandleFunc("GET /api/place", func(w http.ResponseWriter, r *http.Request) {
-		base, name := sessionPlace(r.URL.Query().Get("folder"), ws.Root())
-		writeJSON(w, map[string]any{"base": base, "name": name})
+	// The full path of a typed folder, and whether it exists yet.
+	mux.HandleFunc("GET /api/folder", func(w http.ResponseWriter, r *http.Request) {
+		p := ws.Folder(r.URL.Query().Get("path"))
+		st, err := os.Stat(p)
+		if err == nil && !st.IsDir() {
+			httpErr(w, fmt.Errorf("%s is not a folder", p))
+			return
+		}
+		if err != nil && !os.IsNotExist(err) {
+			httpErr(w, err)
+			return
+		}
+		writeJSON(w, map[string]any{"path": p, "exists": err == nil})
 	})
 	mux.HandleFunc("PATCH /api/projects", func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ ID, Name string }
@@ -485,6 +490,16 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// Folder turns a folder typed by the user into a full path. Relative paths
+// start at the open folder. Unlike Resolve, it may point anywhere.
+func (w *Workspace) Folder(p string) string {
+	p = expandHome(strings.Trim(strings.TrimSpace(p), `"`))
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(w.Root(), p)
+	}
+	return filepath.Clean(p)
 }
 
 func expandHome(p string) string {

@@ -15,8 +15,8 @@ import (
 	"time"
 )
 
-// Project is a folder that agent sessions run in. New ones are created inside
-// the context folder; a project can also point at a folder somewhere else.
+// Project is a folder that agent sessions run in: always the exact folder the
+// user chose, never one made up from a name or the agent.
 type Project struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
@@ -117,94 +117,6 @@ func (ps *Projects) Get(id string) (Project, error) {
 	return Project{}, errors.New("no such project")
 }
 
-// sessionPlace decides where a named agent session goes: in <base>/<name>/<agent>.
-// folder is the focused session's folder, or empty for the context folder. When
-// folder is itself an agent folder (<base>/<name>/<agent>), its own base and name
-// are returned, so another agent lands beside it and never inside it. name is the
-// suggested name; accepting it opens the same place every time.
-func sessionPlace(folder, root string) (base, name string) {
-	if folder == "" {
-		return contextDir(), folderName(filepath.Base(root))
-	}
-	folder = filepath.Clean(folder)
-	if isAgentFolder(filepath.Base(folder)) {
-		named := filepath.Dir(folder)
-		if parent := filepath.Dir(named); parent != named {
-			return parent, filepath.Base(named)
-		}
-	}
-	return folder, folderName(filepath.Base(folder))
-}
-
-// agentFolder is the name of the folder an agent's sessions run in.
-func agentFolder(agent string) string { return folderName(strings.ToLower(agent)) }
-
-// isAgentFolder reports whether name is the folder of a configured agent or of
-// a recently used custom command.
-func isAgentFolder(name string) bool {
-	cfgMu.Lock()
-	defer cfgMu.Unlock()
-	for _, p := range cfg.Profiles {
-		if p.Run != "" && strings.EqualFold(name, agentFolder(p.Name)) {
-			return true
-		}
-	}
-	for _, c := range cfg.Custom {
-		if strings.EqualFold(name, agentFolder(commandName(c))) {
-			return true
-		}
-	}
-	return false
-}
-
-// Open returns the project for an agent session named name. The session lives
-// in <base>/<name>/<agent>, with base chosen by sessionPlace. An existing folder is reused, so starting
-// the same agent under the same name opens the same place; missing folders are
-// created. created lists the folders this call made, deepest first, so the
-// caller can remove them again if the launch fails. The project is only listed
-// once Touch is called, after its first session has started.
-// folder is the focused session's folder; empty means the context folder.
-func (ps *Projects) Open(name, agent, folder string) (p Project, created []string, err error) {
-	ps.mu.Lock()
-	defer ps.mu.Unlock()
-	list, err := ps.load()
-	if err != nil { // don't make folders we can't record
-		return Project{}, nil, err
-	}
-	root, _ := sessionPlace(folder, "")
-	dir := filepath.Join(root, folderName(name), agentFolder(agent))
-	for _, q := range list {
-		if samePath(q.Path, dir) {
-			p = q
-			break
-		}
-	}
-	if p.ID == "" {
-		label := strings.TrimSpace(name)
-		if label == "" {
-			label = folderName(name)
-		}
-		p = newProject(label, dir)
-	}
-	if st, err := os.Stat(dir); err == nil {
-		if !st.IsDir() {
-			return Project{}, nil, fmt.Errorf("%s is not a folder", dir)
-		}
-		return p, nil, nil
-	}
-	// Remember each missing folder between dir and root.
-	for d := dir; d != root && filepath.Dir(d) != d; d = filepath.Dir(d) {
-		if _, err := os.Stat(d); err == nil {
-			break
-		}
-		created = append(created, d)
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return Project{}, nil, err
-	}
-	return p, created, nil
-}
-
 // ForDir returns the project for an existing folder, or a new unlisted one.
 func (ps *Projects) ForDir(dir string) (Project, error) {
 	ps.mu.Lock()
@@ -293,33 +205,6 @@ func samePath(a, b string) bool {
 		return strings.EqualFold(a, b)
 	}
 	return a == b
-}
-
-// folderName turns a project name into a single safe folder name.
-func folderName(name string) string {
-	s := strings.Map(func(r rune) rune {
-		if r < 32 || strings.ContainsRune(`<>:"/\|?*`, r) {
-			return '-'
-		}
-		return r
-	}, name)
-	if r := []rune(s); len(r) > 80 {
-		s = string(r[:80])
-	}
-	s = strings.TrimRight(strings.TrimSpace(s), " .")
-	if s == "" {
-		return "project"
-	}
-	// Windows reserves device names, with or without an extension.
-	stem := strings.ToUpper(strings.TrimSpace(strings.SplitN(s, ".", 2)[0]))
-	switch stem {
-	case "CON", "PRN", "AUX", "NUL":
-		return "_" + s
-	}
-	if len(stem) == 4 && (strings.HasPrefix(stem, "COM") || strings.HasPrefix(stem, "LPT")) && stem[3] >= '0' && stem[3] <= '9' {
-		return "_" + s
-	}
-	return s
 }
 
 // commandName picks a tab name for a custom command line.

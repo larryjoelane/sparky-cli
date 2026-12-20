@@ -11,17 +11,6 @@ import (
 	"time"
 )
 
-func TestFolderName(t *testing.T) {
-	for in, want := range map[string]string{
-		"my app": "my app", "../../evil": "..-..-evil", `a\b:c`: "a-b-c", "..": "project", "": "project",
-		"nul": "_nul", "COM1.txt": "_COM1.txt", "name. ": "name",
-	} {
-		if got := folderName(in); got != want {
-			t.Errorf("folderName(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 func TestCommandName(t *testing.T) {
 	for in, want := range map[string]string{
 		"codex --full-auto": "codex", `& "C:\Program Files\x\aider.exe" -m y`: "aider", "./tool.sh a": "tool.sh",
@@ -32,31 +21,25 @@ func TestCommandName(t *testing.T) {
 	}
 }
 
-// Launching from inside an agent folder must land beside it, however often it is repeated.
-func TestSessionsNeverNest(t *testing.T) {
-	tmp := t.TempDir()
-	cfg = Config{ContextDir: filepath.Join(tmp, "ctx"), Custom: []string{"codex --x"},
-		Profiles: []Profile{{Name: "Shell"}, {Name: "Claude", Run: "claude"}, {Name: "Antigravity", Run: "agy"}}}
-	ps, repo := &Projects{}, filepath.Join(tmp, "app")
-	focus := repo // a shell in the repo is focused first
-	for _, agent := range []string{"Claude", "Antigravity", "Antigravity", "codex", "Claude", "Antigravity"} {
-		_, name := sessionPlace(focus, repo)
-		p, _, err := ps.Open(name, agent, focus)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := filepath.Join(repo, "app", strings.ToLower(agent)); p.Path != want {
-			t.Fatalf("%s from %s: %s, want %s", agent, focus, p.Path, want)
-		}
-		focus = p.Path
+// Profiles from the config must not pick up fields of the default ones.
+func TestConfigProfilesReplaceDefaults(t *testing.T) {
+	dir := t.TempDir()
+	for _, k := range []string{"APPDATA", "XDG_CONFIG_HOME", "HOME"} {
+		t.Setenv(k, dir)
 	}
-	// another name from an agent folder goes beside the first name
-	if p, _, err := ps.Open("other", "Antigravity", focus); err != nil || p.Path != filepath.Join(repo, "other", "antigravity") {
-		t.Fatalf("other name: %v %v", p.Path, err)
+	loadConfig() // writes the defaults
+	if len(cfg.Profiles) != 5 {
+		t.Fatalf("defaults = %v", cfg.Profiles)
 	}
-	// nothing focused: the context folder, with a name that stays the same
-	if base, name := sessionPlace("", repo); base != filepath.Join(tmp, "ctx") || name != "app" {
-		t.Fatalf("no focus: %s %s", base, name)
+	os.WriteFile(cfgPath, []byte(`{"profiles":[{"name":"Shell"},{"name":"A","run":"a"},{"name":"B","run":"b"}]}`), 0o644)
+	loadConfig()
+	if len(cfg.Profiles) != 3 || cfg.Profiles[2] != (Profile{Name: "B", Run: "b"}) {
+		t.Fatalf("profiles = %+v", cfg.Profiles)
+	}
+	os.WriteFile(cfgPath, []byte(`{"fontSize":15}`), 0o644)
+	loadConfig()
+	if len(cfg.Profiles) != 5 || cfg.FontSize != 15 {
+		t.Fatalf("defaults were lost: %+v", cfg)
 	}
 }
 
@@ -113,33 +96,50 @@ func TestAgentSessionsBelongToProjects(t *testing.T) {
 	if s := call("POST", "/api/term", `{"profile":0}`, 200); s["project"] != "" || len(list()) != 0 {
 		t.Fatal("shell created a project")
 	}
-	// a new agent session gets <context>/<name>/<agent>, and the agent really runs there
-	a := call("POST", "/api/term", `{"profile":1,"newProject":"demo"}`, 200)
-	if a["cwd"] != filepath.Join(ctx, "demo", "agent") {
+	// an agent runs in exactly the folder asked for, with nothing added below it
+	demo := filepath.Join(tmp, "demo")
+	in := func(dir, rest string) string { b, _ := json.Marshal(dir); return `{"folder":` + string(b) + `,` + rest + `}` }
+	call("POST", "/api/term", in(demo, `"profile":1`), 400) // missing folders are never made unasked
+	if _, err := os.Stat(demo); err == nil {
+		t.Fatal("created a folder without being asked")
+	}
+	a := call("POST", "/api/term", in(demo, `"profile":1,"create":true`), 200)
+	if a["cwd"] != demo {
 		t.Fatalf("cwd = %v", a["cwd"])
 	}
 	for end := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if _, err := os.Stat(filepath.Join(ctx, "demo", "agent", "ran.txt")); err == nil {
+		if _, err := os.Stat(filepath.Join(demo, "ran.txt")); err == nil {
 			break
 		}
 		if time.Now().After(end) {
 			t.Fatal("agent command did not run in the project folder")
 		}
 	}
-	// same name and agent again: the existing folder and project are reused
-	b := call("POST", "/api/term", `{"profile":1,"newProject":"demo"}`, 200)
+	// the same folder again: the same place and project, however often it is repeated
+	b := call("POST", "/api/term", in(demo, `"profile":1`), 200)
 	if b["cwd"] != a["cwd"] || b["project"] != a["project"] || len(list()) != 1 {
 		t.Fatalf("reuse: %v vs %v", b, a)
 	}
-	// same name, different agent: its own folder in the same project name
+	// a different agent in the same folder shares it
 	id := a["project"].(string)
-	f := call("POST", "/api/term", `{"profile":-1,"run":"echo other","newProject":"demo"}`, 200)
-	if f["cwd"] != filepath.Join(ctx, "demo", "echo") || f["project"] == id || len(list()) != 2 {
+	f := call("POST", "/api/term", in(demo, `"profile":-1,"run":"echo other"`), 200)
+	if f["cwd"] != demo || f["project"] != id || len(list()) != 1 {
 		t.Fatalf("second agent: %v", f)
 	}
+	if es, _ := os.ReadDir(demo); len(es) != 1 {
+		t.Fatalf("only ran.txt should be in the folder: %v", es)
+	}
+	// typed folders: relative to the open folder, and files are refused
+	if g := call("GET", "/api/folder?path=sub", "", 200); g["path"] != filepath.Join(repo, "sub") || g["exists"] != true {
+		t.Fatalf("relative folder: %v", g)
+	}
+	if g := call("GET", "/api/folder?path=new", "", 200); g["path"] != filepath.Join(repo, "new") || g["exists"] != false {
+		t.Fatalf("missing folder: %v", g)
+	}
+	call("GET", "/api/folder?path=../demo/ran.txt", "", 400)
 	// a different, custom CLI in the first project
 	c := call("POST", "/api/term", `{"profile":-1,"run":"echo custom","project":"`+id+`"}`, 200)
-	if c["cwd"] != a["cwd"] || c["project"] != id || c["name"] != "echo" || len(list()) != 2 {
+	if c["cwd"] != a["cwd"] || c["project"] != id || c["name"] != "echo" || len(list()) != 1 {
 		t.Fatalf("custom: %v", c)
 	}
 	if len(cfg.Custom) != 2 || cfg.Custom[0] != "echo custom" {
@@ -148,7 +148,7 @@ func TestAgentSessionsBelongToProjects(t *testing.T) {
 	// an agent in an existing folder: linked once, then reused
 	d := call("POST", "/api/term", `{"profile":1,"cwd":"sub"}`, 200)
 	e := call("POST", "/api/term", `{"profile":1,"cwd":"sub"}`, 200)
-	if d["cwd"] != filepath.Join(repo, "sub") || d["project"] != e["project"] || len(list()) != 3 {
+	if d["cwd"] != filepath.Join(repo, "sub") || d["project"] != e["project"] || len(list()) != 2 {
 		t.Fatalf("existing folder: %v %v", d, e)
 	}
 	call("PATCH", "/api/projects", `{"id":"`+id+`","name":"Renamed"}`, 200)
@@ -162,18 +162,18 @@ func TestAgentSessionsBelongToProjects(t *testing.T) {
 	}
 	// removing keeps the files
 	call("DELETE", "/api/projects?id="+id, "", 200)
-	if _, err := os.Stat(filepath.Join(ctx, "demo", "agent", "ran.txt")); err != nil || len(list()) != 2 {
+	if _, err := os.Stat(filepath.Join(demo, "ran.txt")); err != nil || len(list()) != 1 {
 		t.Fatal("remove must only drop the list entry")
 	}
 	call("POST", "/api/term", `{"profile":1,"project":"nope"}`, 400)
 	// a damaged index is reported, never overwritten
 	index := filepath.Join(ctx, "projects.json")
 	os.WriteFile(index, []byte("{broken"), 0o644)
-	call("POST", "/api/term", `{"profile":1,"newProject":"x"}`, 400)
+	call("POST", "/api/term", in(filepath.Join(tmp, "x"), `"profile":1,"create":true`), 400)
 	if b, _ := os.ReadFile(index); string(b) != "{broken" {
 		t.Fatal("damaged index was overwritten")
 	}
-	if _, err := os.Stat(filepath.Join(ctx, "x")); err == nil {
+	if _, err := os.Stat(filepath.Join(tmp, "x")); err == nil {
 		t.Fatal("left a folder behind after failing")
 	}
 }

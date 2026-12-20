@@ -582,22 +582,25 @@ const Projects = {
       { label: 'Remove from List', key: 'keeps files', run: () => this.remove(p) });
     showMenu($('#ctx'), x, y, items);
   },
-  async askName(agent) {
-    // The server picks the place and a stable name, so accepting it reopens the same folder.
-    let at;
-    try { at = await api('GET', '/api/place?folder=' + encodeURIComponent(Terms.cur?.cwd || '')); }
-    catch (err) { toast(err.message, true); return; }
-    const name = await promptModal(`Name for the ${agent} session (in ${at.base})`, at.name);
-    if (!name) Focus.back();
-    return name;
+  // Ask where to start an agent. It runs in exactly this folder; nothing is added to the path.
+  async askFolder(agent) {
+    const answer = promptModal(`Folder to open ${agent} in`, S.root, (S.config.recent || []).filter((r) => r !== S.root));
+    $('#modalInput').select();
+    const typed = await answer;
+    if (!typed) { Focus.back(); return; }
+    try {
+      const f = await api('GET', '/api/folder?path=' + encodeURIComponent(typed));
+      if (f.exists) return { folder: f.path };
+      if (confirm(`This folder does not exist:\n${f.path}\n\nCreate it?`)) return { folder: f.path, create: true };
+    } catch (err) { toast(err.message, true); }
+    Focus.back();
   },
   async custom(at) {
     const run = await promptModal('Command to run (for example: codex, or aider --model x)', '', S.config.customCommands || []);
     if (!run) { Focus.back(); return; }
     if (!at) {
-      const name = await this.askName(run.split(/\s+/)[0].split(/[\\/]/).pop().replace(/"/g, '') || 'custom');
-      if (!name) return;
-      at = { newProject: name };
+      at = await this.askFolder(run.split(/\s+/)[0].split(/[\\/]/).pop().replace(/"/g, '') || 'custom');
+      if (!at) return;
     }
     const t = await Terms.create(-1, { ...at, run });
     if (t) S.config.customCommands = [run, ...(S.config.customCommands || []).filter((c) => c !== run)].slice(0, 10);
@@ -613,7 +616,7 @@ const Projects = {
     catch (err) { toast(err.message, true); }
     this.load();
   },
-  // Menu for starting something new: each agent gets a new project.
+  // Menu for starting an agent in a folder that is asked for.
   newItems() {
     const items = this.agents().filter((a) => !a.resume).map((a) => ({ label: a.name, key: a.run, run: () => Terms.launch(a.i) }));
     items.push({ label: 'Custom Command…', run: () => this.custom() });
@@ -640,21 +643,20 @@ const THEME = {
 
 const Terms = {
   list: [], cur: null, grid: false,
-  // Start a profile the way the + menu does: agents get a new project, shells open in the current folder.
+  // Start a profile the way the + menu does: agents ask for a folder, shells open in the current folder.
   async launch(profile = 0) {
     const prof = (S.config.profiles || [])[profile];
     if (!prof?.run || prof.resume) return this.create(profile);
-    const name = await Projects.askName(prof.name);
-    if (name) return this.create(profile, { newProject: name });
+    const at = await Projects.askFolder(prof.name);
+    if (at) return this.create(profile, at);
   },
-  // at: { cwd } (relative to the open folder), { folder } (absolute), { project } or { newProject }, plus an optional custom { run }
+  // at: { cwd } (relative to the open folder), { folder } (absolute, with { create } to make it) or { project }, plus an optional custom { run }
   async create(profile = 0, at = {}) {
     const prof = (S.config.profiles || [])[profile];
     const dims = this.estimate();
-    // Unless an existing project or a folder inside the open folder is asked for, a new session starts in the focused session's folder.
-    // For a new named session, that folder is where the name folder is created.
+    // Only when no place is asked for, start in the focused session's folder. A cwd of '' asks for the open folder itself.
     const body = { profile, ...at, cols: dims.cols, rows: dims.rows };
-    if (!at.project && !at.cwd && !at.folder && this.cur?.cwd) body.folder = this.cur.cwd;
+    if (!at.project && at.cwd === undefined && !at.folder && this.cur?.cwd) body.folder = this.cur.cwd;
     let info;
     try { info = await api('POST', '/api/term', body); }
     catch (err) { toast('Could not start terminal: ' + err.message, true); return; }
@@ -921,7 +923,7 @@ try { const l = JSON.parse(localStorage.getItem('layout')); if (l?.side) $('#sid
 /* ---------------- workspace ---------------- */
 async function openFolder() {
   const p = await promptModal('Open folder (absolute path, or relative to current)', S.root, (S.config.recent || []).filter((r) => r !== S.root));
-  if (p && await switchRoot(p)) Terms.create(0);
+  if (p && await switchRoot(p)) Terms.create(0, { cwd: '' });
 }
 async function switchRoot(p) {
   if (Ed.list.some((e) => e.dirty) && !confirm('Unsaved editor changes will be discarded. Continue?')) return false;
