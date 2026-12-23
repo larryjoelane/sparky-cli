@@ -44,11 +44,28 @@ This also copies the new exe to `%USERPROFILE%\.local\bin`, so close Sparky Term
 
 Starting an agent from a **+** menu asks for a folder and runs the agent in exactly that folder. It suggests the open folder, so press Enter to use it, or type or pick another one. A relative path starts at the open folder. Sparky never adds subfolders of its own, and it asks before creating a folder that doesn't exist. Several agents can run in the same folder.
 
-Every folder you start an agent in is listed under **Sessions** in the sidebar, including after a restart. A green dot means something is running in it.
+Every folder you start an agent in is listed under **Sessions** in the sidebar, including after a restart. A green dot means something is running in it. If several agents are running in the same folder, each one has its own row.
 
 - **Right-click** a session to launch Claude, Antigravity, any other profile, or a custom command in the same folder. You can also open a shell there, show its files in the sidebar, rename it, or remove it from the list. Removing never deletes files, and renaming doesn't rename the folder.
-- **Click** a session to go to its running terminal, or to open the launch menu if nothing is running.
+- **Click** a session to go to that running terminal, or to open the launch menu if nothing is running.
 - To run an agent in an **existing folder**, such as a repo, right-click that folder in the file tree, or the empty space below the tree for the open folder itself. It's added to Sessions too.
+
+### OpenRouter
+
+**OpenRouter (Pi)** in a **+** menu, or in the right-click menu of a folder or session, runs the [Pi](https://pi.dev) agent with any OpenRouter model. Use `/model` in Pi to pick one. It first asks which key to use:
+
+- **A saved key**, shown with what is left of its budget.
+- **Create New Key…** opens OpenRouter in your browser. Set the spending limit and expiry there (Sparky suggests $10 and 30 days), and the key is sent to Sparky.
+- **Paste Existing Key…** for a key you already have. OpenRouter doesn't let apps read the keys in your account, so they can't be listed.
+
+Pi doesn't ask before it runs commands or changes files, so it runs in a Docker container that can only see the folder you chose. This needs [Docker Desktop](https://www.docker.com/products/docker-desktop/), which is started if necessary, and the first session takes a few minutes to build the container image. Good to know:
+
+- Pi can change or delete anything **inside** the folder, including scripts and git hooks that you might run later.
+- It has network access, including to servers running on this computer, and its commands can read the OpenRouter key. Give keys a budget.
+- It has Linux tools, not the programs installed on Windows.
+- Pi's settings and conversations are kept in a Docker volume for each folder, so sessions can't read another folder's conversations.
+
+On Windows, saved keys are encrypted with your Windows account in `openrouter-keys.json`, next to the config file. On other systems the file is only readable by you, but not encrypted.
 
 The list is stored in `projects.json` in the context folder (`contextDir` in the config, `~/sparky` by default).
 

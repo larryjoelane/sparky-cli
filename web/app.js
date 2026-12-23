@@ -31,10 +31,11 @@ function setWindowTitle() {
 }
 
 /* ---------------- modal prompt ---------------- */
-function promptModal(label, value = '', hints = []) {
+function promptModal(label, value = '', hints = [], secret = false) {
   return new Promise((resolve) => {
     const m = $('#modal'), inp = $('#modalInput'), hint = $('#modalHint');
     $('#modalLabel').textContent = label;
+    inp.type = secret ? 'password' : 'text';
     inp.value = value; hint.innerHTML = '';
     for (const x of hints) {
       const d = h('div', 'mi', x);
@@ -48,6 +49,7 @@ function promptModal(label, value = '', hints = []) {
     const prevFocus = document.activeElement;
     function done(v) {
       m.classList.add('hidden'); inp.onkeydown = null; m.onmousedown = null;
+      if (secret) inp.value = '';
       resolve(v); if (v == null && prevFocus) prevFocus.focus?.();
     }
     inp.onkeydown = (e) => {
@@ -544,7 +546,12 @@ const Projects = {
     return m < 1 ? 'now' : m < 60 ? m + 'm' : m < 1440 ? Math.floor(m / 60) + 'h' : Math.floor(m / 1440) + 'd';
   },
   render() {
-    const rows = this.list.map((p) => ({ p, live: this.live(p.id).length, on: Terms.cur?.project === p.id, ago: this.ago(p.lastUsed) }));
+    // One row per running terminal, so agents sharing a folder are all listed. Folders with nothing running get one row.
+    const rows = this.list.flatMap((p) => {
+      const live = this.live(p.id);
+      if (!live.length) return [{ p, agent: p.agent, on: Terms.cur?.project === p.id, ago: this.ago(p.lastUsed) }];
+      return live.map((t) => ({ p, term: t.id, agent: t.name, on: Terms.cur === t, ago: this.ago(t.created) }));
+    });
     // Terminal titles change constantly; only touch the DOM when something here did.
     const sig = JSON.stringify([rows, this.error]);
     if (sig === this.sig) return;
@@ -552,11 +559,12 @@ const Projects = {
     const el = $('#sessions'), st = el.scrollTop; el.innerHTML = '';
     if (this.error) el.appendChild(h('div', 'none', this.error));
     else if (!rows.length) el.appendChild(h('div', 'none', 'Start an agent with + and it appears here.'));
-    for (const { p, live, on, ago } of rows) {
-      const row = h('div', 'row' + (live ? ' live' : '') + (on ? ' sel' : '') + (p.missing ? ' missing' : ''));
+    for (const { p, term, agent, on, ago } of rows) {
+      const row = h('div', 'row' + (term ? ' live' : '') + (on ? ' sel' : '') + (p.missing ? ' missing' : ''));
       row.dataset.id = p.id;
+      if (term) row.dataset.term = term;
       row.title = p.path + (p.missing ? '\n(folder not found)' : '') + '\nRight-click to launch an agent here';
-      row.append(h('span', 'dot'), h('span', 'nm', p.name), h('span', 'meta', `${p.agent} · ${ago}`));
+      row.append(h('span', 'dot'), h('span', 'nm', p.name), h('span', 'meta', `${agent} · ${ago}`));
       el.appendChild(row);
     }
     el.scrollTop = st;
@@ -572,7 +580,7 @@ const Projects = {
     if (p.missing) items.push({ hint: 'Folder not found: ' + p.path });
     else {
       for (const a of this.agents()) items.push({ label: a.name, key: a.run, run: () => Terms.create(a.i, at) });
-      items.push({ label: 'Custom Command…', run: () => this.custom(at) }, '-');
+      items.push(...OpenRouter.items(at, true), { label: 'Custom Command…', run: () => this.custom(at) }, '-');
       for (const s of this.profiles().filter((q) => !q.run)) items.push({ label: s.name, key: 'shell', run: () => Terms.create(s.i, at) });
       if (this.live(p.id).length) items.push({ label: 'Go to Running Session', run: () => this.show(p) });
       items.push({ label: 'Show Files in Sidebar', run: () => switchRoot(p.path) });
@@ -619,13 +627,15 @@ const Projects = {
   // Menu for starting an agent in a folder that is asked for.
   newItems() {
     const items = this.agents().filter((a) => !a.resume).map((a) => ({ label: a.name, key: a.run, run: () => Terms.launch(a.i) }));
-    items.push({ label: 'Custom Command…', run: () => this.custom() });
+    items.push(...OpenRouter.items(), { label: 'Custom Command…', run: () => this.custom() });
     return items;
   },
 };
 $('#sessions').addEventListener('click', (e) => {
-  const p = Projects.get(e.target.closest('.row')?.dataset.id);
-  if (p && !Projects.show(p)) Projects.menu(p, e.clientX, e.clientY);
+  const row = e.target.closest('.row'), p = Projects.get(row?.dataset.id);
+  const t = Terms.list.find((x) => String(x.id) === row?.dataset.term);
+  if (t) Terms.activate(t);
+  else if (p) Projects.menu(p, e.clientX, e.clientY);
 });
 $('#sessions').addEventListener('contextmenu', (e) => {
   e.preventDefault();
@@ -633,6 +643,77 @@ $('#sessions').addEventListener('contextmenu', (e) => {
   if (p) Projects.menu(p, e.clientX, e.clientY);
 });
 $('#newSessBtn').onclick = (e) => showMenu($('#ctx'), e.clientX, e.clientY, Projects.newItems());
+
+/* ---------------- OpenRouter (Pi in a sandbox) ---------------- */
+const OpenRouter = {
+  name: 'OpenRouter (Pi)', login: 0,
+  // at: where to start, as for Terms.create; asked for when missing. Only folders that exist can be continued.
+  items(at, resume) {
+    const items = [{ label: this.name, key: 'sandboxed', run: () => this.start(at) }];
+    if (resume) items.push({ label: this.name.replace(')', ', continue)'), key: 'sandboxed', run: () => this.start(at, true) });
+    return items;
+  },
+  async start(at, resume = false) {
+    const key = await this.pickKey();
+    if (!key) { Focus.back(); return; }
+    at = at || await Projects.askFolder(this.name);
+    if (at) return Terms.create(-1, { ...at, key, resume });
+  },
+  left(k) {
+    if (k.status === 'rejected') return 'expired or deleted';
+    if (k.status !== 'ok') return '';
+    return k.limit == null ? 'no limit' : `$${(k.remaining ?? 0).toFixed(2)} of $${k.limit.toFixed(2)} left`;
+  },
+  // Resolves to the id of a saved key, or nothing when cancelled.
+  async pickKey() {
+    let keys;
+    try { keys = await api('GET', '/api/openrouter/keys'); }
+    catch (err) { toast(err.message, true); return; }
+    return new Promise((resolve) => {
+      const items = [{ hint: 'OpenRouter key to use' }];
+      for (const k of keys) items.push({ label: 'Key ' + k.label, key: this.left(k), run: () => resolve(k.id) });
+      if (keys.length) items.push('-');
+      items.push({ label: 'Create New Key…', key: 'set a budget in the browser', run: () => resolve(this.create()) },
+        { label: 'Paste Existing Key…', run: () => resolve(this.paste()) });
+      if (keys.length) items.push({ label: 'Remove a Saved Key…', run: () => resolve(this.remove(keys)) });
+      this.menu(items);
+    });
+  },
+  menu(items) {
+    const m = $('#ctx');
+    showMenu(m, 0, 0, items);
+    const r = m.getBoundingClientRect();
+    m.style.left = (innerWidth - r.width) / 2 + 'px'; m.style.top = Math.max(4, (innerHeight - r.height) / 3) + 'px';
+  },
+  async paste() {
+    const key = await promptModal('OpenRouter key (starts with sk-or-)', '', [], true);
+    if (!key) return;
+    try { return (await api('POST', '/api/openrouter/keys', { key })).key; }
+    catch (err) { toast(err.message, true); }
+  },
+  remove(keys) {
+    this.menu([{ hint: 'Remove from Sparky (it stays valid on openrouter.ai)' }, ...keys.map((k) => ({
+      label: 'Key ' + k.label, key: this.left(k),
+      run: () => api('DELETE', '/api/openrouter/keys?id=' + k.id).then(() => toast('Key removed from Sparky'), (err) => toast(err.message, true)),
+    }))]);
+  },
+  // The user signs in and sets the budget and expiry on OpenRouter's page, which then sends the key to Sparky.
+  async create() {
+    const run = ++this.login; // starting again replaces a login that was given up on
+    try {
+      const l = await api('POST', '/api/openrouter/login');
+      if (window.openExternal) window.openExternal(l.url); else window.open(l.url, '_blank');
+      toast('Create the key in your browser. Sparky continues when it arrives.');
+      while (run === this.login) {
+        await new Promise((r) => setTimeout(r, 1000));
+        const s = await api('GET', '/api/openrouter/login?state=' + l.state);
+        if (run !== this.login) return;
+        if (s.error) throw new Error(s.error);
+        if (s.key) { toast('OpenRouter key added'); return s.key; }
+      }
+    } catch (err) { toast(err.message, true); }
+  },
+};
 
 /* ---------------- terminals ---------------- */
 const THEME = {
@@ -670,7 +751,7 @@ const Terms = {
     return { cols: Math.max(40, Math.floor((r.width - 16) / (fs * 0.6))), rows: Math.max(10, Math.floor((r.height - 8) / (fs * 1.2))) };
   },
   attach(info, profileName) {
-    const t = { id: info.id, name: info.name || profileName || 'Shell', title: '', exited: !!info.exited, project: info.project || '', run: info.run || '', cwd: info.cwd || '' };
+    const t = { id: info.id, name: info.name || profileName || 'Shell', title: '', exited: !!info.exited, project: info.project || '', run: info.run || '', key: info.key || '', cwd: info.cwd || '', created: info.created || Date.now() / 1000 };
     t.el = h('div', 'term');
     t.label = h('div', 'label');
     t.box = h('div', 'xt');
@@ -769,8 +850,9 @@ const Terms = {
     }
     else if (t.cwd) at.folder = t.cwd; // closing t focuses another tab, whose folder must not be used
     if (t.run) at.run = t.run;
+    if (t.key) at.key = t.key;
     this.close(t);
-    const n = await this.create(t.run ? profIdx : Math.max(0, profIdx), at);
+    const n = await this.create(t.run || t.key ? profIdx : Math.max(0, profIdx), at);
     if (n && i >= 0) { this.list.splice(this.list.indexOf(n), 1); this.list.splice(i, 0, n); this.layout(); this.renderTabs(); }
   },
   close(t) {
@@ -837,6 +919,7 @@ const Terms = {
     e = h('div', 'empty');
     e.appendChild(h('div', '', 'No terminals'));
     Projects.profiles().filter((p) => !p.resume).forEach((p) => { const b = h('button', '', p.name); b.onclick = () => this.launch(p.i); e.appendChild(b); });
+    const or = h('button', '', OpenRouter.name); or.onclick = () => OpenRouter.start(); e.appendChild(or);
     const k = h('div'); k.innerHTML = '<kbd>Ctrl+Shift+T</kbd> new terminal · <kbd>Ctrl+P</kbd> files · <kbd>Ctrl+Shift+F</kbd> search';
     e.appendChild(k);
     $('#terms').appendChild(e);

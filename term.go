@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,6 +26,10 @@ type Session struct {
 	Created int64  `json:"created"`
 	Project string `json:"project"` // project id, "" for plain terminals
 	Run     string `json:"run"`     // command typed into the shell at start
+	Key     string `json:"key"`     // id of the OpenRouter key, "" for other sessions
+
+	end     func() // cleans up after the process, may be nil
+	endOnce sync.Once
 
 	pty  Pty
 	mu   sync.Mutex
@@ -46,6 +52,10 @@ type TermManager struct {
 func NewTermManager() *TermManager { return &TermManager{sessions: map[int]*Session{}} }
 
 func (m *TermManager) Start(name, cmdline, dir, initial, project string, cols, rows int) (*Session, error) {
+	return m.start(&Session{Name: name, Cwd: dir, Project: project, Run: initial}, cmdline, nil, cols, rows)
+}
+
+func (m *TermManager) start(s *Session, cmdline string, extraEnv []string, cols, rows int) (*Session, error) {
 	if cols <= 0 {
 		cols = 120
 	}
@@ -53,13 +63,14 @@ func (m *TermManager) Start(name, cmdline, dir, initial, project string, cols, r
 		rows = 30
 	}
 	env := append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=sparky-terminal")
-	p, err := startPty(cmdline, dir, env, cols, rows)
+	env = mergeEnv(env, extraEnv)
+	p, err := startPty(cmdline, s.Cwd, env, cols, rows)
 	if err != nil {
 		return nil, err
 	}
 	m.mu.Lock()
 	m.next++
-	s := &Session{ID: m.next, Name: name, Cwd: dir, Created: time.Now().Unix(), Project: project, Run: initial, pty: p, done: make(chan struct{})}
+	s.ID, s.Created, s.pty, s.done = m.next, time.Now().Unix(), p, make(chan struct{})
 	m.sessions[s.ID] = s
 	m.mu.Unlock()
 
@@ -72,14 +83,36 @@ func (m *TermManager) Start(name, cmdline, dir, initial, project string, cols, r
 		// Give the read loop a moment to flush the final output.
 		time.Sleep(150 * time.Millisecond)
 		p.Close()
+		s.cleanup()
 	}()
-	if initial != "" {
+	if initial := s.Run; initial != "" {
 		go func() {
 			time.Sleep(400 * time.Millisecond) // let the shell print its prompt first
 			p.Write([]byte(initial + "\r"))
 		}()
 	}
 	return s, nil
+}
+
+// mergeEnv adds variables, replacing existing ones: Windows uses the first of two.
+func mergeEnv(env, extra []string) []string {
+	out := make([]string, 0, len(env)+len(extra))
+	for _, e := range env {
+		name, _, _ := strings.Cut(e, "=")
+		if !slices.ContainsFunc(extra, func(x string) bool {
+			n, _, _ := strings.Cut(x, "=")
+			return strings.EqualFold(n, name)
+		}) {
+			out = append(out, e)
+		}
+	}
+	return append(out, extra...)
+}
+
+func (s *Session) cleanup() {
+	if s.end != nil {
+		s.endOnce.Do(s.end)
+	}
 }
 
 func (s *Session) readLoop() {
@@ -121,7 +154,7 @@ func (m *TermManager) List() []Session {
 	out := []Session{}
 	for _, s := range m.sessions {
 		s.mu.Lock()
-		out = append(out, Session{ID: s.ID, Name: s.Name, Cwd: s.Cwd, Exited: s.Exited, Code: s.Code, Created: s.Created, Project: s.Project, Run: s.Run})
+		out = append(out, Session{ID: s.ID, Name: s.Name, Cwd: s.Cwd, Exited: s.Exited, Code: s.Code, Created: s.Created, Project: s.Project, Run: s.Run, Key: s.Key})
 		s.mu.Unlock()
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
@@ -135,6 +168,7 @@ func (m *TermManager) Kill(id int) {
 	m.mu.Unlock()
 	if s != nil {
 		s.pty.Close()
+		s.cleanup()
 	}
 }
 

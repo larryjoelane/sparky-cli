@@ -200,6 +200,7 @@ func isHomeOrSystemDir(p string) bool {
 func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 	mux := http.NewServeMux()
 	projects := &Projects{}
+	router := NewOpenRouter()
 	static, _ := fs.Sub(webFS, "web")
 	mux.Handle("/", http.FileServer(http.FS(static)))
 
@@ -353,6 +354,8 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 			Create     bool   // create Folder if it doesn't exist
 			Project    string // id of the project to start in; wins over Folder and Cwd
 			Run        string // custom command, instead of the profile's
+			Key        string // id of a saved OpenRouter key: run Pi in a sandbox instead of a profile
+			Resume     bool   // with Key: continue the folder's last conversation
 			Cols, Rows int
 		}
 		json.NewDecoder(r.Body).Decode(&req)
@@ -374,6 +377,9 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 				prof.Name, prof.Run = commandName(req.Run), req.Run
 			}
 		}
+		if req.Key != "" {
+			prof = Profile{Name: openRouterAgent}
+		}
 		dir := ws.Root()
 		if req.Folder != "" {
 			dir = ws.Folder(req.Folder)
@@ -392,7 +398,7 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 		case req.Project != "":
 			proj, err = projects.Get(req.Project)
 			dir = proj.Path
-		case prof.Run != "":
+		case prof.Run != "" || req.Key != "":
 			proj, err = projects.ForDir(dir)
 		}
 		if err != nil {
@@ -409,14 +415,27 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 			httpErr(w, fmt.Errorf("folder not found: %s", dir))
 			return
 		}
-		s, err := terms.Start(prof.Name, shell, dir, prof.Run, proj.ID, req.Cols, req.Rows)
+		var s *Session
+		if req.Key != "" {
+			var secret, cmdline string
+			var env []string
+			var end func()
+			if secret, err = router.Secret(req.Key); err == nil {
+				cmdline, env, end, err = sandboxStart(dir, secret, req.Resume)
+			}
+			if err == nil {
+				s, err = terms.start(&Session{Name: prof.Name, Cwd: dir, Project: proj.ID, Key: req.Key, end: end}, cmdline, env, req.Cols, req.Rows)
+			}
+		} else {
+			s, err = terms.Start(prof.Name, shell, dir, prof.Run, proj.ID, req.Cols, req.Rows)
+		}
 		if err != nil {
 			httpErr(w, err)
 			return
 		}
 		if proj.ID != "" {
 			agent := ""
-			if prof.Run != "" {
+			if prof.Run != "" || req.Key != "" {
 				agent = prof.Name
 			}
 			if err := projects.Touch(proj, agent); err != nil {
@@ -428,7 +447,49 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 		if req.Run != "" && req.Profile < 0 {
 			rememberCustom(req.Run)
 		}
-		writeJSON(w, map[string]any{"id": s.ID, "name": s.Name, "cwd": s.Cwd, "project": s.Project, "run": s.Run})
+		writeJSON(w, map[string]any{"id": s.ID, "name": s.Name, "cwd": s.Cwd, "project": s.Project, "run": s.Run, "key": s.Key})
+	})
+	mux.HandleFunc("GET /api/openrouter/keys", func(w http.ResponseWriter, r *http.Request) {
+		list, err := router.List(r.Context())
+		if err != nil {
+			httpErr(w, err)
+			return
+		}
+		writeJSON(w, list)
+	})
+	mux.HandleFunc("POST /api/openrouter/keys", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Key string }
+		json.NewDecoder(r.Body).Decode(&req)
+		req.Key = strings.TrimSpace(req.Key)
+		if _, err := router.Check(r.Context(), req.Key); err != nil {
+			httpErr(w, err)
+			return
+		}
+		id, err := router.Save(req.Key)
+		if err != nil {
+			httpErr(w, err)
+			return
+		}
+		writeJSON(w, map[string]any{"key": id})
+	})
+	mux.HandleFunc("DELETE /api/openrouter/keys", func(w http.ResponseWriter, r *http.Request) {
+		if err := router.Remove(r.URL.Query().Get("id")); err != nil {
+			httpErr(w, err)
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true})
+	})
+	mux.HandleFunc("POST /api/openrouter/login", func(w http.ResponseWriter, r *http.Request) {
+		_, port, err := net.SplitHostPort(r.Host)
+		if err != nil {
+			httpErr(w, err)
+			return
+		}
+		page, state := router.StartLogin(port)
+		writeJSON(w, map[string]any{"url": page, "state": state})
+	})
+	mux.HandleFunc("GET /api/openrouter/login", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, router.LoginStatus(r.URL.Query().Get("state")))
 	})
 	mux.HandleFunc("GET /api/projects", func(w http.ResponseWriter, r *http.Request) {
 		list, err := projects.List()
@@ -477,6 +538,10 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 
 	// Auth: the launch URL carries ?t=token, which is swapped for a cookie.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" && r.URL.Path == "/openrouter/callback" {
+			router.Callback(w, r) // checks its own one-time state
+			return
+		}
 		if t := r.URL.Query().Get("t"); t != "" && subtle.ConstantTimeCompare([]byte(t), []byte(token)) == 1 {
 			http.SetCookie(w, &http.Cookie{Name: "adt", Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
 			if r.URL.Path == "/" {
