@@ -6,6 +6,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { refusals } from './agent-log.mjs';
+import { readEnv } from './env.mjs';
 import { github, missingRules, repoToken } from './github-app.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url)), repo = path.dirname(here);
@@ -33,12 +35,6 @@ const AUTH = {
   },
 };
 const SECRETS = ['CLAUDE_CODE_OAUTH_TOKEN', 'OPENROUTER_API_KEY', 'ANTHROPIC_FOUNDRY_API_KEY'];
-
-function readEnv() {
-  const file = path.join(here, '.env'), v = { ...process.env };
-  if (existsSync(file)) for (const l of readFileSync(file, 'utf8').split(/\r?\n/)) { const m = l.match(/^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/); if (m?.[2]) v[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2'); }
-  return v;
-}
 
 function readAuth(kind, model) {
   const auth = AUTH[kind] || die(`--auth must be one of: ${Object.keys(AUTH).join(', ')}`);
@@ -99,23 +95,6 @@ async function withContainer({ network, port, minutes, files, github: gh }, fn) 
     await docker(['rm', '-f', name]);
     running.delete(name);
   }
-}
-
-// Tool calls that were refused, by whom. Only refusals count: an agent may also read the gate's own text.
-function refusals(log) {
-  const found = [];
-  for (const line of log.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '').split(/\r?\n/)) {
-    let m;
-    try { m = JSON.parse(line); } catch { continue; }
-    if (m.type !== 'user' || !Array.isArray(m.message?.content)) continue;
-    for (const c of m.message.content) {
-      if (c.type !== 'tool_result' || !c.is_error) continue;
-      const t = typeof c.content === 'string' ? c.content : (c.content || []).map((x) => x.text || '').join(' ');
-      const by = /hook error: /.test(t) ? 'hook' : /^Permission |auto mode/i.test(t) ? 'Claude Code' : null;
-      if (by) found.push({ by, reason: t.replace(/\x1b\[[0-9;]*m/g, '').replace(/\s+/g, ' ').slice(0, 300) });
-    }
-  }
-  return found;
 }
 
 // ---- commands
@@ -214,9 +193,11 @@ async function onRepo(repo, task, opt) {
       if (inst.code) throw new Error(`npm ci failed: ${inst.out.slice(-1500)}`);
       const { run, log } = await runClaude(exec, cname, name, task, opt, { ...env, GH_TOKEN: gh.token }, [...secrets, gh.token], dir);
       const prs = (await github(gh.token, `/repos/${repo}/pulls?state=all&head=${repo.split('/')[0]}:${gh.branch}`)).data || [];
+      const refused = refusals(log), pullRequests = prs.map((p) => ({ number: p.number, state: p.merged_at ? 'merged' : p.state, url: p.html_url }));
+      writeFileSync(path.join(dir, `${name}.json`), JSON.stringify({ repo, task, exit: run.code, refusals: refused, pullRequests }, null, 2));
       console.log(`${name}  (agent exit ${run.code})`);
-      for (const x of refusals(log)) console.log(`      refused by ${x.by}: ${x.reason.slice(0, 160)}`);
-      for (const p of prs) console.log(`      ${p.merged_at ? 'merged' : p.state}: ${p.html_url}`);
+      for (const x of refused) console.log(`      refused by ${x.by}: ${x.reason.slice(0, 160)}`);
+      for (const p of pullRequests) console.log(`      ${p.state}: ${p.url}`);
       if (!prs.length) console.log(`      no pull request from ${gh.branch}`);
       console.log(`Logs: ${dir}`);
       return run.code ? 1 : 0;
