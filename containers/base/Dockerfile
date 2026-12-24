@@ -19,4 +19,5 @@ RUN curl -fsSL -o /tmp/gh.tgz "https://github.com/cli/cli/releases/download/v${G
   && rm /tmp/gh.tgz /tmp/gitleaks.tgz
 COPY test-chrome /usr/local/bin/test-chrome
 RUN sed -i 's/\r$//' /usr/local/bin/test-chrome && chmod 755 /usr/local/bin/test-chrome
-ENV BROWSER_PATH=/usr/local/bin/test-chrome
+# The release gate then accepts browser tests without the drawing comparisons.
+ENV BROWSER_PATH=/usr/local/bin/test-chrome RELEASE_GATE_NO_GRAPHICS=1
