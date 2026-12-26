@@ -1,0 +1,2 @@
+*.sh text eol=lf
+containers/base/test-chrome text eol=lf

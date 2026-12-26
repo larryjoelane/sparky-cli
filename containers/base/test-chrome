@@ -1,0 +1,9 @@
+#!/bin/sh
+# Chromium for tests in a container. WebGL is drawn in software and a mouse is
+# reported, because the container has neither a graphics card nor a mouse.
+# 2D canvases skip that layer, which would only slow them down.
+# Chromium's own sandbox can't start without privileges; the container is the sandbox.
+exec /usr/bin/chromium --no-sandbox --disable-dev-shm-usage \
+  --use-angle=swiftshader --enable-unsafe-swiftshader --disable-accelerated-2d-canvas \
+  --blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4 \
+  "$@"

@@ -119,3 +119,7 @@ Terminals keep running when you switch folders.
 ```
 
 `run` is typed into a new shell, so when the agent exits you're back at a prompt. Add your own agents the same way. Set `"resume": true` on agents that continue an earlier conversation, so they are only offered for existing folders. A profile can also set its own `"shell"`.
+
+## Testing autonomous agents
+
+[containers/](containers/README.md) runs Claude Code unattended in throwaway Linux containers, using a build of Sparky without a window (`go build -tags headless`) and its `sparky run` command.
