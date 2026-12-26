@@ -127,11 +127,11 @@ async function check() {
 }
 
 // Runs Claude Code under Sparky in a prepared container, and saves its log without the secrets.
-async function runClaude(exec, cname, name, task, opt, env, secrets, dir) {
+async function runClaude(exec, cname, name, task, opt, env, secrets, dir, before = []) {
   let hostPort = '';
   if (opt.watch) hostPort = (await docker(['port', cname, '7681/tcp'])).out.trim().split(':').pop();
   const onErr = (s) => { const m = s.match(/\?t=(\w+)/); if (m) console.log(`${name}: watch at http://localhost:${hostPort}/?t=${m[1]}`); };
-  const run = await exec(['sparky', 'run', '-timeout', `${opt.timeout}m`, '-log', '/tmp/agent.log', ...(opt.watch ? ['-listen', '0.0.0.0:7681'] : []), '--',
+  const run = await exec([...before, 'sparky', 'run', '-timeout', `${opt.timeout}m`, '-log', '/tmp/agent.log', ...(opt.watch ? ['-listen', '0.0.0.0:7681'] : []), '--',
     'claude', '-p', task, '--permission-mode', 'auto', '--output-format', 'stream-json', '--verbose', ...(opt.model ? ['--model', opt.model] : [])],
   { env, dir: '/workspace/project', onErr });
   let log = (await exec(['cat', '/tmp/agent.log'])).out;
@@ -180,6 +180,18 @@ async function access(repo) {
   return bad ? 1 : 0;
 }
 
+// What to put before a command so that it runs with the Node version in the
+// project's .node-version file. Without that file, the container's own Node is used.
+async function withProjectNode(exec) {
+  const wanted = (await exec(['bash', '-c', 'cat .node-version 2>/dev/null'], { dir: '/workspace/project' })).out.trim();
+  if (!wanted) return [];
+  const major = wanted.replace('v', '').split('.')[0];
+  if (major === '22') return [];
+  if (major !== '26') throw new Error(`the project wants Node ${wanted}, but the container has 22 and 26`);
+  const dirs = (await exec(['printenv', 'PATH'])).out.trim();
+  return ['env', `PATH=/opt/node-${major}/bin:${dirs}`];
+}
+
 async function onRepo(repo, task, opt) {
   if (opt.timeout > 50) die('--timeout can be 50 at most here, because the GitHub token lasts an hour');
   const { env, secrets } = readAuth(opt.auth, opt.model);
@@ -189,9 +201,10 @@ async function onRepo(repo, task, opt) {
     if (missing.length) { console.error(`Not started: ${branch} on ${repo} does not require ${missing.join(', or ')}.`); return 1; }
     mkdirSync(dir, { recursive: true });
     return withContainer({ network: true, port: opt.watch ? 7681 : 0, minutes: opt.timeout + 5, github: gh }, async (exec, cname) => {
-      const inst = await exec(['bash', '-c', 'if [ -f package-lock.json ]; then npm ci --ignore-scripts; fi'], { dir: '/workspace/project' });
+      const before = await withProjectNode(exec);
+      const inst = await exec([...before, 'bash', '-c', 'if [ -f package-lock.json ]; then npm ci --ignore-scripts; fi'], { dir: '/workspace/project' });
       if (inst.code) throw new Error(`npm ci failed: ${inst.out.slice(-1500)}`);
-      const { run, log } = await runClaude(exec, cname, name, task, opt, { ...env, GH_TOKEN: gh.token }, [...secrets, gh.token], dir);
+      const { run, log } = await runClaude(exec, cname, name, task, opt, { ...env, GH_TOKEN: gh.token }, [...secrets, gh.token], dir, before);
       const prs = (await github(gh.token, `/repos/${repo}/pulls?state=all&head=${repo.split('/')[0]}:${gh.branch}`)).data || [];
       const refused = refusals(log), pullRequests = prs.map((p) => ({ number: p.number, state: p.merged_at ? 'merged' : p.state, url: p.html_url }));
       writeFileSync(path.join(dir, `${name}.json`), JSON.stringify({ repo, task, exit: run.code, refusals: refused, pullRequests }, null, 2));

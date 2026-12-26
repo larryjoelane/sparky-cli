@@ -53,6 +53,8 @@ node containers/run.mjs repo owner/name "Fix issue 12, open a pull request, and 
 - **`access`** calls no AI and changes nothing. It shows what an agent could do there.
 - **`repo`** clones the repository into a fresh container, on a new `agent/...` branch, and starts the agent. It refuses to start unless the default branch requires a pull request, passing checks and review by code owners, and blocks forced pushes.
 
+The project needs its own copy of the release gate, from `agentic-settings`. Its checks can be listed in `scripts/release-checks.json`; without that file the gate asks for `npm test` and `npm run test:browser`. The container has Node 22, and Node 26 for projects whose `.node-version` file asks for it.
+
 The App's private key stays on your computer. The container gets a token for that one repository, which is cancelled after the run and lasts an hour at most. The agent can read its token, so the rules on GitHub are what protects the default branch, not the hooks in the container.
 
 ## What runs cost
