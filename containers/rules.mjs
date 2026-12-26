@@ -83,6 +83,6 @@ export function instructions(rules) {
     lines.push(`- Put tests for your change in a new file in ${rules.agentTests.folder} (this folder needs no approval). They must fail without your change; Sparky runs them on the old code to check. Do not edit existing tests. If one fails, fix the code.`);
   }
   lines.push(...rules.notes.map((note) => `- ${note}`));
-  lines.push('- End with a short summary of what you changed, what you checked, and what you did not check. It goes in the pull request.');
+  lines.push('- End with a short summary of what you changed, what you checked, and what you did not check. Sparky puts it in the pull request, so do not mention pushing or the pull request itself.');
   return lines.join('\n');
 }

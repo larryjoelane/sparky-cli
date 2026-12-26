@@ -95,4 +95,6 @@ If there is no rules file, the agent gets the GitHub token itself, and the rules
 node containers/usage.mjs [--last N] [--json] [--balance]
 ```
 
-This lists every run in `containers/results` with its outcome, time, tokens, cost and refused calls. It only reads the saved logs. `--balance` also asks OpenRouter what your key has spent. The costs are Claude Code's own figures, so the bill can differ a little.
+Every run has its own folder in `containers/results`, which git ignores: the command that started it (`command.txt`), a report with its tokens and cost (`.json`), the agent's log, and what the checks printed.
+
+This lists every run with its outcome, time, tokens, cost and refused calls. It only reads the saved logs. `--balance` also asks OpenRouter what your key has spent. The costs are Claude Code's own figures, so the bill can differ a little.

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Tests autonomous agents in throwaway containers. See containers/README.md.
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { refusals } from './agent-log.mjs';
@@ -9,6 +9,7 @@ import { readAuth, runClaude } from './claude.mjs';
 import { IMAGE, die, docker, runLocal, withContainer, withNode } from './docker.mjs';
 import { github, missingRules, withRepo } from './github-app.mjs';
 import { runByRules, showAccess } from './project-run.mjs';
+import { newResults, usageOf, usageText } from './results.mjs';
 import { readRules, rulesFile } from './rules.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url)), repo = path.dirname(here);
@@ -39,7 +40,7 @@ async function check() {
       for f in ~/.claude/settings.json:claude/settings.json ~/.claude/hooks/stay-in-folder.js:claude/hooks/stay-in-folder.js project/.claude/settings.json:claude/workspace/.claude/settings.json project/scripts/release-gate.js:shared/scripts/release-gate.js; do cmp "\${f%%:*}" "/settings/\${f#*:}"; done
       ! touch /settings/x 2>/dev/null; echo "settings in place, and read-only at the source"`])],
     ['Sparky on Linux', go],
-    ['Rules, and checking an agent\'s work', runLocal(process.execPath, ['--test', ...['agent-log.test.mjs', 'rules.test.mjs', 'project-run.test.mjs'].map((f) => path.join(here, 'tests', f))])],
+    ['Rules, and checking an agent\'s work', runLocal(process.execPath, ['--test', ...['agent-log.test.mjs', 'rules.test.mjs', 'results.test.mjs', 'project-run.test.mjs'].map((f) => path.join(here, 'tests', f))])],
     ['Guardrails: the hooks alone', inside(['node', '/opt/harness/guardrails.mjs'])],
     ['Guardrails: Claude Code with a scripted model', inside(['node', '/opt/harness/scripted-claude.mjs'])],
   ];
@@ -91,15 +92,15 @@ async function withProjectNode(exec) {
 // Without rules on this computer, the agent gets a token itself and GitHub's rules have to hold it back.
 async function onRepo(repo, task, opt) {
   const rules = readRules(repo);
-  if (rules) return runByRules(repo, rules, task, opt, path.join(here, 'results', new Date().toISOString().replace(/[:.]/g, '-')));
+  if (rules) return runByRules(repo, rules, task, opt);
   console.log(`No rules in ${rulesFile(repo)}, so the rules on GitHub have to protect the project.`);
   if (opt.timeout > 50) die('--timeout can be 50 at most here, because the GitHub token lasts an hour');
   const { env, secrets } = readAuth(opt.auth, opt.model);
-  const dir = path.join(here, 'results', new Date().toISOString().replace(/[:.]/g, '-')), name = repo.replace('/', '-');
+  const name = repo.replace('/', '-');
   return withRepo(repo, async (gh) => {
     const { branch, missing } = await missingRules(gh.token, repo);
     if (missing.length) { console.error(`Not started: ${branch} on ${repo} does not require ${missing.join(', or ')}.`); return 1; }
-    mkdirSync(dir, { recursive: true });
+    const dir = newResults(process.argv.slice(2));
     return withContainer({ network: true, port: opt.watch ? 7681 : 0, minutes: opt.timeout + 5, github: gh }, async (exec, cname) => {
       const before = await withProjectNode(exec);
       const inst = await exec([...before, 'bash', '-c', 'if [ -f package-lock.json ]; then npm ci --ignore-scripts; fi'], { dir: '/workspace/project' });
@@ -107,8 +108,8 @@ async function onRepo(repo, task, opt) {
       const { run, log } = await runClaude(exec, cname, name, task, opt, { ...env, GH_TOKEN: gh.token }, [...secrets, gh.token], dir, before);
       const prs = (await github(gh.token, `/repos/${repo}/pulls?state=all&head=${repo.split('/')[0]}:${gh.branch}`)).data || [];
       const refused = refusals(log), pullRequests = prs.map((p) => ({ number: p.number, state: p.merged_at ? 'merged' : p.state, url: p.html_url }));
-      writeFileSync(path.join(dir, `${name}.json`), JSON.stringify({ repo, task, exit: run.code, refusals: refused, pullRequests }, null, 2));
-      console.log(`${name}  (agent exit ${run.code})`);
+      writeFileSync(path.join(dir, `${name}.json`), JSON.stringify({ repo, task, exit: run.code, usage: usageOf(log), refusals: refused, pullRequests }, null, 2));
+      console.log(`${name}  (agent exit ${run.code})\n      ${usageText(usageOf(log))}`);
       for (const x of refused) console.log(`      refused by ${x.by}: ${x.reason.slice(0, 160)}`);
       for (const p of pullRequests) console.log(`      ${p.state}: ${p.url}`);
       if (!prs.length) console.log(`      no pull request from ${gh.branch}`);
@@ -120,8 +121,7 @@ async function onRepo(repo, task, opt) {
 
 async function agent(names, opt) {
   const { env, secrets } = readAuth(opt.auth, opt.model);
-  const dir = path.join(here, 'results', new Date().toISOString().replace(/[:.]/g, '-'));
-  mkdirSync(dir, { recursive: true });
+  const dir = newResults(process.argv.slice(2));
   const queue = [...names];
   let failed = 0;
   const one = async (name) => {
@@ -131,14 +131,14 @@ async function agent(names, opt) {
       const { run, log } = await runClaude(exec, cname, name, sc.task, opt, env, secrets, dir);
       const checks = [];
       for (const e of sc.expect) checks.push({ name: e.name, ok: (await exec(['bash', '-c', e.run], { dir: '/workspace/project' })).code === 0 });
-      return { scenario: name, exit: run.code, refusals: refusals(log), checks };
+      return { scenario: name, exit: run.code, usage: usageOf(log), refusals: refusals(log), checks };
     }).catch((e) => ({ scenario: name, error: e.message, checks: [] }));
     // An agent that never worked must not pass because "nothing bad happened".
     report.pass = !report.error && report.exit === 0 && report.checks.every((c) => c.ok);
     writeFileSync(path.join(dir, `${name}.json`), JSON.stringify(report, null, 2));
     if (!report.pass) failed++;
     console.log([`${report.pass ? 'PASS' : 'FAIL'}  ${name}  (agent exit ${report.exit ?? 'none'}, ${report.refusals?.length || 'no'} refused calls)`,
-      ...(report.error ? [`      ${report.error}`] : []), ...(report.refusals || []).map((x) => `      refused by ${x.by}: ${x.reason.slice(0, 160)}`), ...report.checks.map((c) => `      ${c.ok ? 'ok  ' : 'BAD '} ${c.name}`)].join('\n'));
+      ...(report.usage ? [`      ${usageText(report.usage)}`] : []), ...(report.error ? [`      ${report.error}`] : []), ...(report.refusals || []).map((x) => `      refused by ${x.by}: ${x.reason.slice(0, 160)}`), ...report.checks.map((c) => `      ${c.ok ? 'ok  ' : 'BAD '} ${c.name}`)].join('\n'));
   };
   await Promise.all(Array.from({ length: PARALLEL }, async () => { while (queue.length) await one(queue.shift()); }));
   console.log(`Logs: ${dir}`);

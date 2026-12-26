@@ -3,13 +3,14 @@
 //   2. A fresh one looks at the commits and runs the checks. It has no token either.
 //   3. Only then does Sparky use a token, to push, open the pull request and merge.
 import { randomBytes } from 'node:crypto';
-import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { refusals, usage } from './agent-log.mjs';
 import { readAuth, runClaude } from './claude.mjs';
 import { docker, withContainer, withNode } from './docker.mjs';
 import { github, need, withRepo } from './github-app.mjs';
+import { newResults, usageOf, usageText } from './results.mjs';
 import { approvalReasons, instructions, newAgentTests } from './rules.mjs';
 
 const PROJECT = '/workspace/project', LOOK = '/tmp/look.git', MAX_BUNDLE = 100 * 1024 * 1024;
@@ -64,7 +65,7 @@ function parseChanges(text) {
 
 // Container 2. problems stop the work from being published. reasons leave merging to the user.
 export async function checkWork({ base, file, rules, secrets = [] }) {
-  const problems = [], results = [];
+  const problems = [], results = [], provenTests = [];
   let log = '';
   const copy = { '/tmp/base.bundle': base.file, '/tmp/work.bundle': file };
   return withContainer({ network: true, minutes: 45, big: true, copy, setup: [] }, async (exec) => {
@@ -78,7 +79,7 @@ export async function checkWork({ base, file, rules, secrets = [] }) {
     const scan = await exec(['gitleaks', 'git', '.', `--log-opts=${range}`, '--no-banner', '--no-color', '--redact', '--ignore-gitleaks-allow', '--verbose'], look);
     log += `== secret scan\n${scan.out}\n`;
     if (scan.code) problems.push('the secret scan found something, or failed');
-    const reasons = approvalReasons(changes, rules), summary = { commit, subject, changes, reasons, problems, results };
+    const reasons = approvalReasons(changes, rules), summary = { commit, subject, changes, reasons, problems, results, provenTests };
     if (!changes.length) problems.push('the commits change nothing');
     if (problems.length) return { ...summary, log };
 
@@ -106,6 +107,7 @@ export async function checkWork({ base, file, rules, secrets = [] }) {
         for (const name of added.filter((n) => !n.toLowerCase().endsWith('.md'))) {
           if (!await run(test, PROJECT, name)) problems.push(`the new test \`${name}\` fails`);
           else if (await run(test, old, name)) problems.push(`the new test \`${name}\` also passes without the change, so it doesn't test it`);
+          else provenTests.push(name);
         }
       }
     }
@@ -121,7 +123,7 @@ export function describe({ task, summary, work, moved }) {
   return { reasons, body: [
     `**Task:** ${quiet(task)}`, quiet(summary.trim()).slice(0, 6000),
     '---', '**Checked by Sparky**, in a fresh container:',
-    [...work.results.map((r) => `- \`${r.command}\` passed`), '- no secrets found'].join('\n'),
+    [...work.results.map((r) => `- \`${r.command}\` passed`), ...work.provenTests.map((t) => `- the new test \`${t}\` passes, and fails without this change`), '- no secrets found'].join('\n'),
     reasons.length ? `**Waiting for your approval**, because:\n${reasons.map((r) => `- ${r}`).join('\n')}` : 'The rules for this project let Sparky merge this.',
   ].filter(Boolean).join('\n\n') };
 }
@@ -155,10 +157,10 @@ async function publish({ repo, base, file, work, task, summary }) {
   });
 }
 
-export async function runByRules(repo, rules, task, opt, results) {
+export async function runByRules(repo, rules, task, opt) {
   const { env, secrets } = readAuth(opt.auth, opt.model), name = repo.replace('/', '-');
   const folder = mkdtempSync(path.join(tmpdir(), 'sparky-work-'));
-  mkdirSync(results, { recursive: true });
+  const results = newResults(process.argv.slice(2));
   const report = { repo, task, rules, pullRequests: [] };
   const say = (text) => console.log(`${name}: ${text}`);
   try {
@@ -167,7 +169,8 @@ export async function runByRules(repo, rules, task, opt, results) {
     const done = await doWork({ base, rules, minutes: opt.timeout, port: opt.watch ? 7681 : 0, folder }, (exec, container, before) =>
       runClaude(exec, container, name, task, opt, env, secrets, results, before, instructions(rules)));
     const { run, log } = done.result, used = usage(log);
-    Object.assign(report, { exit: run.code, refusals: refusals(log), uncommitted: done.uncommitted });
+    Object.assign(report, { exit: run.code, usage: usageOf(log), refusals: refusals(log), uncommitted: done.uncommitted });
+    say(usageText(report.usage));
     for (const x of report.refusals) say(`refused by ${x.by}: ${x.reason.slice(0, 160)}`);
     if (done.uncommitted) say(`not committed, so lost:\n${done.uncommitted}`);
     if (run.code) { say(`the agent stopped with exit ${run.code}, so nothing is published`); return 1; }

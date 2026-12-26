@@ -41,6 +41,7 @@ test('checking an agent\'s work', { concurrency: 2 }, async (t) => {
   const cases = {
     'good work may be merged': [`${GOOD}; ${COMMIT}`, (c) => {
       assert.deepEqual([c.problems, c.reasons, c.subject], [[], [], 'Add two']);
+      assert.deepEqual(c.provenTests, ['test/agents/two.test.js']);
       assert.deepEqual(c.results, [{ command: 'npm test', ok: true }]);
     }],
     'broken code is not published': [`${GOOD}; echo "throw new Error()" >> src/one.js; ${COMMIT}`, (c) => assert.match(c.problems.join(), /two\.test\.js` fails|npm test` failed/)],
@@ -70,7 +71,7 @@ test('work that is not committed, or rewrites history, is not published', async 
 });
 
 test('the pull request says what was checked and why it waits', () => {
-  const work = { results: [{ command: 'npm test', ok: true }], reasons: [] };
-  assert.match(describe({ task: 'Do it', summary: 'Hi @someone', work }).body, /@\u200bsomeone[^]*`npm test` passed[^]*let Sparky merge/);
+  const work = { results: [{ command: 'npm test', ok: true }], provenTests: ['test/agents/x.js'], reasons: [] };
+  assert.match(describe({ task: 'Do it', summary: 'Hi @someone', work }).body, /@\u200bsomeone[^]*`npm test` passed[^]*x\.js` passes, and fails without this change[^]*let Sparky merge/);
   assert.match(describe({ task: 'Do it', summary: '', work, moved: true }).body, /Waiting for your approval[^]*default branch has changed/);
 });
