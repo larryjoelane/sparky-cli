@@ -1,8 +1,9 @@
 // Gives agents their own GitHub identity: a token for one repository that lasts
 // an hour at most. The App's private key is only read here, never in a container.
-import { createPrivateKey, sign } from 'node:crypto';
+import { createPrivateKey, randomBytes, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { readEnv } from './env.mjs';
 
 // What an agent needs to open and merge a pull request. Leaving out
 // administration and workflows keeps it away from the rules that check its work.
@@ -19,7 +20,7 @@ export async function github(auth, url, { method = 'GET', body } = {}) {
   return { status: r.status, data };
 }
 
-const need = (r, what) => { if (r.status >= 300) throw new Error(`${what}: GitHub said ${r.status} ${r.data?.message || ''}`); return r.data; };
+export const need = (r, what) => { if (r.status >= 300) throw new Error(`${what}: GitHub said ${r.status} ${r.data?.message || ''}`); return r.data; };
 
 function appToken(id, keyFile) {
   const part = (o) => Buffer.from(JSON.stringify(o)).toString('base64url'), now = Math.floor(Date.now() / 1000);
@@ -41,6 +42,23 @@ export async function repoToken({ id, keyFile, repo }) {
     const user = need(await github(t.token, `/users/${slug}[bot]`), "finding the App's user");
     return { token: t.token, expires: t.expires_at, name: user.login, email: `${user.id}+${user.login}@users.noreply.github.com`, revoke };
   } catch (e) { await revoke(); throw e; }
+}
+
+const tokens = new Set(); // to cancel, also when stopped with Ctrl+C
+for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => { Promise.allSettled([...tokens].map((t) => t.revoke())).finally(() => process.exit(130)); });
+
+// Runs fn with a token for one repository, and cancels it afterwards.
+export async function withRepo(repo, fn) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error(`not a repository: ${repo}`);
+  const v = readEnv(), missing = ['GITHUB_APP_ID', 'GITHUB_APP_KEY_FILE'].filter((n) => !v[n]);
+  if (missing.length) throw new Error(`this needs ${missing.join(' and ')} in the environment or in containers/.env`);
+  const t = await repoToken({ id: v.GITHUB_APP_ID, keyFile: v.GITHUB_APP_KEY_FILE, repo });
+  tokens.add(t);
+  try { return await fn({ ...t, repo, branch: `agent/${randomBytes(4).toString('hex')}` }); }
+  finally {
+    if (!await t.revoke().catch(() => false)) console.error(`The GitHub token could not be cancelled. It stops working at ${t.expires}.`);
+    tokens.delete(t);
+  }
 }
 
 // What is missing on the default branch before an agent may be let loose on it.

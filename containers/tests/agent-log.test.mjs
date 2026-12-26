@@ -7,8 +7,8 @@ const log = (...messages) => ['starting', ...messages.map((m) => `\x1b[2K${JSON.
 const model = (n) => ({ inputTokens: n, cacheReadInputTokens: 10 * n, cacheCreationInputTokens: 2 * n, outputTokens: 3 * n });
 
 test('adds up every model in a finished run', () => {
-  const run = usage(log({ type: 'result', duration_ms: 90000, total_cost_usd: 0.02, modelUsage: { a: model(1), b: model(2) } }));
-  assert.deepEqual(run, { finished: true, models: ['a', 'b'], minutes: 1.5, input: 3, cacheRead: 30, cacheWrite: 6, output: 9, cost: 0.02, refused: 0 });
+  const run = usage(log({ type: 'result', duration_ms: 90000, total_cost_usd: 0.02, result: 'Done.', modelUsage: { a: model(1), b: model(2) } }));
+  assert.deepEqual(run, { finished: true, models: ['a', 'b'], minutes: 1.5, input: 3, cacheRead: 30, cacheWrite: 6, output: 9, cost: 0.02, summary: 'Done.', refused: 0 });
 });
 
 test('a run that was cut off has no totals', () => {

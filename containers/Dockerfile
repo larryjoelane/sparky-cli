@@ -18,7 +18,7 @@ FROM sparky-test-base
 ARG CLAUDE_VERSION=2.1.357
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_VERSION}"
 COPY --from=sparky /sparky /usr/local/bin/sparky
-COPY containers/setup.sh containers/setup-repo.sh containers/tests /opt/harness/
+COPY containers/setup.sh containers/setup-repo.sh containers/setup-agent.sh containers/setup-look.sh containers/managed-settings.mjs containers/tests /opt/harness/
 COPY containers/sample-app /opt/sample-app
 # Windows checkouts may have CRLF line endings, which bash can't run.
 RUN sed -i 's/\r$//' /opt/harness/*.sh && chmod 755 /opt/harness/*.sh \

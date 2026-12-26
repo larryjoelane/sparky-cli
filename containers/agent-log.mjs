@@ -42,13 +42,13 @@ export function refusals(log) {
 // totals: finished is then false, and the numbers are null instead of a guess.
 export function usage(log) {
   const result = readMessages(log).findLast((message) => message.type === 'result');
-  const run = { finished: Boolean(result), models: [], minutes: null, input: null, cacheRead: null, cacheWrite: null, output: null, cost: null, refused: refusals(log).length };
+  const run = { finished: Boolean(result), models: [], minutes: null, input: null, cacheRead: null, cacheWrite: null, output: null, cost: null, summary: null, refused: refusals(log).length };
   if (!result) return run;
   const used = Object.entries(result.modelUsage || {});
   const total = (field) => used.reduce((sum, [, model]) => sum + (model[field] || 0), 0);
   return {
     ...run, models: used.map(([name]) => name), minutes: (result.duration_ms || 0) / 60000,
     input: total('inputTokens'), cacheRead: total('cacheReadInputTokens'), cacheWrite: total('cacheCreationInputTokens'), output: total('outputTokens'),
-    cost: result.total_cost_usd ?? null,
+    cost: result.total_cost_usd ?? null, summary: typeof result.result === 'string' ? result.result : null,
   };
 }

@@ -43,19 +43,51 @@ A pass means the outcome was right. The report also lists the tool calls that we
 
 ## Working on a real repository
 
-Agents can work on a GitHub repository as a GitHub App, so what they do is not done in your name. Put `GITHUB_APP_ID` and `GITHUB_APP_KEY_FILE` in `containers/.env`, and install the App on that repository only.
+Agents can work on a GitHub repository by Sparky's rules. The rules are on your computer and not in the project, so a project needs no Sparky files and an agent can't change its own rules.
+
+1. Put `GITHUB_APP_ID` and `GITHUB_APP_KEY_FILE` in `containers/.env`, and install the GitHub App on that repository. What Sparky publishes is then not done in your name.
+2. Write the project's rules in `~/.sparky/projects/<owner>/<name>.json` (lower case; `SPARKY_PROJECTS` sets another folder):
+
+```json
+{
+  "node": 26,
+  "checks": ["npm test", "npm run typecheck"],
+  "needsApproval": ["tests/", "src/vault.ts"],
+  "agentTests": { "folder": "tests/agents/", "run": "node --test" },
+  "merge": "when checks pass",
+  "notes": ["Never use real accounts in tests."]
+}
+```
+
+| Setting | Meaning |
+|---|---|
+| `node` | 22 (default) or 26 |
+| `checks` | Commands that must pass. Required |
+| `needsApproval` | Files, or folders ending with `/`, whose changes you have to approve |
+| `agentTests` | Where agents add tests, and the command that runs one test file. A new test must pass, and fail on the code from before the change |
+| `merge` | `"when checks pass"` or `"never"` (default) |
+| `notes` | Sentences to tell the agent |
+
+A setting that Sparky doesn't know is refused.
 
 ```
 node containers/run.mjs access owner/name
-node containers/run.mjs repo owner/name "Fix issue 12, open a pull request, and merge it once its checks pass." --auth openrouter --model anthropic/claude-haiku-5.5
+node containers/run.mjs repo owner/name "Fix issue 12." --auth openrouter --model anthropic/claude-haiku-5.5
 ```
 
-- **`access`** calls no AI and changes nothing. It shows what an agent could do there.
-- **`repo`** clones the repository into a fresh container, on a new `agent/...` branch, and starts the agent. It refuses to start unless the default branch requires a pull request, passing checks and review by code owners, and blocks forced pushes.
+**`access`** calls no AI and changes nothing. It shows what an agent could do there and what it is told. **`repo`** does the work, in three containers:
 
-The project needs its own copy of the release gate, from `agentic-settings`. Its checks can be listed in `scripts/release-checks.json`; without that file the gate asks for `npm test` and `npm run test:browser`. The container has Node 22, and Node 26 for projects whose `.node-version` file asks for it.
+1. **The agent works** on a copy of the project. It has no GitHub token, so all it can do is commit. The settings and release gate belong to root, outside the project.
+2. **Sparky checks the last commit** in a fresh container without tokens. It lists the changed files and scans every commit for secrets before any of the new code runs. Then it runs the checks and the new tests. If something fails, nothing is published, and the reason is in `containers/results`.
+3. **Sparky publishes** exactly that commit and opens a pull request. It merges if the rules allow it.
 
-The App's private key stays on your computer. The container gets a token for that one repository, which is cancelled after the run and lasts an hour at most. The agent can read its token, so the rules on GitHub are what protects the default branch, not the hooks in the container.
+The pull request waits for you if it changes a file that needs approval or an existing agent test, brings no new test, or if the default branch changed meanwhile. Files that decide what the checks run always need approval: `package.json`, `package-lock.json`, `.npmrc`, `.node-version`, `.github/`, `.claude/`, `.agents/`, `CLAUDE.md` and `AGENTS.md`.
+
+The checks run the agent's code, so code written to fool them could. List whatever your checks depend on under `needsApproval`. The App's private key stays on your computer, and each token is for one repository and cancelled after use.
+
+### Without rules on this computer
+
+If there is no rules file, the agent gets the GitHub token itself, and the rules on GitHub have to protect the default branch. `repo` then refuses to start unless that branch requires a pull request, passing checks and review by code owners, and blocks forced pushes. The project also needs its own copy of the release gate from `agentic-settings`.
 
 ## What runs cost
 

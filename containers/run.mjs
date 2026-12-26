@@ -1,17 +1,18 @@
 #!/usr/bin/env node
 // Tests autonomous agents in throwaway containers. See containers/README.md.
-import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { refusals } from './agent-log.mjs';
-import { readEnv } from './env.mjs';
-import { github, missingRules, repoToken } from './github-app.mjs';
+import { readAuth, runClaude } from './claude.mjs';
+import { IMAGE, die, docker, runLocal, withContainer, withNode } from './docker.mjs';
+import { github, missingRules, withRepo } from './github-app.mjs';
+import { runByRules, showAccess } from './project-run.mjs';
+import { readRules, rulesFile } from './rules.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url)), repo = path.dirname(here);
-const IMAGE = 'sparky-agent', PARALLEL = 2;
+const PARALLEL = 2;
 const usage = `usage:
   node containers/run.mjs build
   node containers/run.mjs check                      no AI is called
@@ -20,82 +21,6 @@ const usage = `usage:
   node containers/run.mjs access <owner/name>        what an agent could do there; no AI is called
   node containers/run.mjs repo <owner/name> "<task>" --auth ... [--model NAME] [--timeout MINUTES] [--watch]
 scenarios: ${readdirSync(path.join(here, 'scenarios')).map((f) => f.replace('.json', '')).join(', ')}`;
-const die = (msg) => { console.error(msg); process.exit(2); };
-
-// ---- sign-in. Values come from the environment or containers/.env, and are only given to the agent process.
-const AUTH = {
-  subscription: { need: ['CLAUDE_CODE_OAUTH_TOKEN'], make: (v) => ({ CLAUDE_CODE_OAUTH_TOKEN: v.CLAUDE_CODE_OAUTH_TOKEN }) },
-  openrouter: {
-    need: ['OPENROUTER_API_KEY'],
-    make: (v) => ({ ANTHROPIC_BASE_URL: 'https://openrouter.ai/api', ANTHROPIC_AUTH_TOKEN: v.OPENROUTER_API_KEY, ANTHROPIC_API_KEY: '' }),
-  },
-  foundry: {
-    need: ['ANTHROPIC_FOUNDRY_RESOURCE', 'ANTHROPIC_FOUNDRY_API_KEY'], model: true,
-    make: (v) => ({ CLAUDE_CODE_USE_FOUNDRY: '1', ANTHROPIC_FOUNDRY_RESOURCE: v.ANTHROPIC_FOUNDRY_RESOURCE, ANTHROPIC_FOUNDRY_API_KEY: v.ANTHROPIC_FOUNDRY_API_KEY }),
-  },
-};
-const SECRETS = ['CLAUDE_CODE_OAUTH_TOKEN', 'OPENROUTER_API_KEY', 'ANTHROPIC_FOUNDRY_API_KEY'];
-
-function readAuth(kind, model) {
-  const auth = AUTH[kind] || die(`--auth must be one of: ${Object.keys(AUTH).join(', ')}`);
-  const v = readEnv();
-  const missing = auth.need.filter((n) => !v[n]);
-  if (missing.length) die(`--auth ${kind} needs ${missing.join(' and ')} in the environment or in containers/.env`);
-  if (auth.model && !model) die(`--auth ${kind} needs --model with the name of your deployment`);
-  const env = auth.make(v);
-  // Auto mode has a second model review commands. Its default may not exist on Foundry or OpenRouter.
-  if (model && kind !== 'subscription') env.CLAUDE_CODE_AUTO_MODE_MODEL = model;
-  return { env, secrets: SECRETS.map((n) => v[n]).filter(Boolean) };
-}
-
-// ---- docker
-const docker = (args, opt = {}) => new Promise((resolve) => {
-  const p = spawn('docker', args, { stdio: ['ignore', opt.show ? 'inherit' : 'pipe', opt.show ? 'inherit' : 'pipe'], env: { ...process.env, ...opt.env } });
-  let out = '';
-  p.stdout?.on('data', (d) => { out += d; }); p.stderr?.on('data', (d) => { out += d; opt.onErr?.(String(d)); });
-  p.on('error', (e) => resolve({ code: 127, out: e.message })); p.on('close', (code) => resolve({ code, out }));
-});
-const running = new Set();
-function removeAll() { if (running.size) spawnSync('docker', ['rm', '-f', ...running], { stdio: 'ignore' }); }
-process.on('exit', removeAll);
-const tokens = new Set(); // GitHub tokens to cancel, also when stopped with Ctrl+C
-for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => { Promise.allSettled([...tokens].map((t) => t.revoke())).finally(() => process.exit(130)); });
-
-function settingsDir() {
-  const dir = path.resolve(process.env.AGENTIC_SETTINGS || path.join(repo, '..', 'agentic-settings'));
-  if (!existsSync(path.join(dir, 'claude', 'settings.json'))) die(`agentic-settings not found in ${dir}. Clone it there, or set AGENTIC_SETTINGS.`);
-  return dir;
-}
-
-// Starts a container, runs fn with a way to run commands in it, and removes it.
-async function withContainer({ network, port, minutes, files, github: gh }, fn) {
-  const name = `sparky-agent-${randomBytes(5).toString('hex')}`;
-  running.add(name);
-  try {
-    // The sleep ends the container by itself if this script is killed.
-    const r = await docker(['run', '-d', '--rm', '--init', '--name', name, '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-      '--memory', gh ? '4g' : '2g', '--memory-swap', gh ? '4g' : '2g', '--cpus', gh ? '4' : '2', '--pids-limit', '512', ...(network ? [] : ['--network', 'none']),
-      ...(port ? ['-p', `127.0.0.1::${port}`] : []), '-v', `${settingsDir()}:/settings:ro`, IMAGE, 'sleep', String(minutes * 60 + 300)]);
-    if (r.code) throw new Error(`could not start a container: ${r.out}`);
-    const exec = (cmd, opt = {}) => docker(['exec', ...Object.keys(opt.env || {}).flatMap((n) => ['-e', n]), '-w', opt.dir || '/workspace', name, ...cmd], opt);
-    const setup = gh ? ['/opt/harness/setup-repo.sh', gh.repo, gh.branch, gh.name, gh.email] : ['/opt/harness/setup.sh'];
-    if (files) {
-      const tmp = mkdtempSync(path.join(tmpdir(), 'sparky-agent-'));
-      try {
-        writeFileSync(path.join(tmp, 'files.json'), JSON.stringify(files));
-        const c = await docker(['cp', path.join(tmp, 'files.json'), `${name}:/tmp/files.json`]);
-        if (c.code) throw new Error(c.out);
-      } finally { rmSync(tmp, { recursive: true, force: true }); }
-      setup.push('/tmp/files.json');
-    }
-    const s = await exec(setup, gh ? { env: { GH_TOKEN: gh.token } } : {});
-    if (s.code) throw new Error(`setup failed: ${s.out}`);
-    return await fn(exec, name);
-  } finally {
-    await docker(['rm', '-f', name]);
-    running.delete(name);
-  }
-}
 
 // ---- commands
 async function build() {
@@ -114,6 +39,7 @@ async function check() {
       for f in ~/.claude/settings.json:claude/settings.json ~/.claude/hooks/stay-in-folder.js:claude/hooks/stay-in-folder.js project/.claude/settings.json:claude/workspace/.claude/settings.json project/scripts/release-gate.js:shared/scripts/release-gate.js; do cmp "\${f%%:*}" "/settings/\${f#*:}"; done
       ! touch /settings/x 2>/dev/null; echo "settings in place, and read-only at the source"`])],
     ['Sparky on Linux', go],
+    ['Rules, and checking an agent\'s work', runLocal(process.execPath, ['--test', ...['agent-log.test.mjs', 'rules.test.mjs', 'project-run.test.mjs'].map((f) => path.join(here, 'tests', f))])],
     ['Guardrails: the hooks alone', inside(['node', '/opt/harness/guardrails.mjs'])],
     ['Guardrails: Claude Code with a scripted model', inside(['node', '/opt/harness/scripted-claude.mjs'])],
   ];
@@ -126,35 +52,11 @@ async function check() {
   return failed ? 1 : 0;
 }
 
-// Runs Claude Code under Sparky in a prepared container, and saves its log without the secrets.
-async function runClaude(exec, cname, name, task, opt, env, secrets, dir, before = []) {
-  let hostPort = '';
-  if (opt.watch) hostPort = (await docker(['port', cname, '7681/tcp'])).out.trim().split(':').pop();
-  const onErr = (s) => { const m = s.match(/\?t=(\w+)/); if (m) console.log(`${name}: watch at http://localhost:${hostPort}/?t=${m[1]}`); };
-  const run = await exec([...before, 'sparky', 'run', '-timeout', `${opt.timeout}m`, '-log', '/tmp/agent.log', ...(opt.watch ? ['-listen', '0.0.0.0:7681'] : []), '--',
-    'claude', '-p', task, '--permission-mode', 'auto', '--output-format', 'stream-json', '--verbose', ...(opt.model ? ['--model', opt.model] : [])],
-  { env, dir: '/workspace/project', onErr });
-  let log = (await exec(['cat', '/tmp/agent.log'])).out;
-  for (const s of secrets) log = log.replaceAll(s, '[removed]');
-  writeFileSync(path.join(dir, `${name}.log`), log);
-  return { run, log };
-}
-
 // ---- real repositories, as the GitHub App
-async function withRepo(repo, fn) {
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) die(usage);
-  const v = readEnv(), missing = ['GITHUB_APP_ID', 'GITHUB_APP_KEY_FILE'].filter((n) => !v[n]);
-  if (missing.length) die(`this needs ${missing.join(' and ')} in the environment or in containers/.env`);
-  const t = await repoToken({ id: v.GITHUB_APP_ID, keyFile: v.GITHUB_APP_KEY_FILE, repo });
-  tokens.add(t);
-  try { return await fn({ ...t, repo, branch: `agent/${randomBytes(4).toString('hex')}` }); }
-  finally {
-    if (!await t.revoke().catch(() => false)) console.error(`The GitHub token could not be cancelled. It stops working at ${t.expires}.`);
-    tokens.delete(t);
-  }
-}
-
 async function access(repo) {
+  const rules = readRules(repo);
+  if (rules) return showAccess(repo, rules);
+  console.log(`No rules in ${rulesFile(repo)}, so the rules on GitHub have to protect the project.`);
   let token, bad = 0;
   const say = (ok, what) => { if (!ok) bad++; console.log(`${ok ? 'ok ' : 'BAD'}  ${what}`); };
   await withRepo(repo, async (gh) => {
@@ -180,19 +82,17 @@ async function access(repo) {
   return bad ? 1 : 0;
 }
 
-// What to put before a command so that it runs with the Node version in the
-// project's .node-version file. Without that file, the container's own Node is used.
+// The Node version in the project's .node-version file, or the container's own.
 async function withProjectNode(exec) {
   const wanted = (await exec(['bash', '-c', 'cat .node-version 2>/dev/null'], { dir: '/workspace/project' })).out.trim();
-  if (!wanted) return [];
-  const major = wanted.replace('v', '').split('.')[0];
-  if (major === '22') return [];
-  if (major !== '26') throw new Error(`the project wants Node ${wanted}, but the container has 22 and 26`);
-  const dirs = (await exec(['printenv', 'PATH'])).out.trim();
-  return ['env', `PATH=/opt/node-${major}/bin:${dirs}`];
+  return withNode(exec, wanted ? Number(wanted.replace('v', '').split('.')[0]) : 22);
 }
 
+// Without rules on this computer, the agent gets a token itself and GitHub's rules have to hold it back.
 async function onRepo(repo, task, opt) {
+  const rules = readRules(repo);
+  if (rules) return runByRules(repo, rules, task, opt, path.join(here, 'results', new Date().toISOString().replace(/[:.]/g, '-')));
+  console.log(`No rules in ${rulesFile(repo)}, so the rules on GitHub have to protect the project.`);
   if (opt.timeout > 50) die('--timeout can be 50 at most here, because the GitHub token lasts an hour');
   const { env, secrets } = readAuth(opt.auth, opt.model);
   const dir = path.join(here, 'results', new Date().toISOString().replace(/[:.]/g, '-')), name = repo.replace('/', '-');
