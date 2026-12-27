@@ -1,0 +1,6 @@
+.git
+*.exe
+backlog
+containers/results
+**/.env
+**/node_modules

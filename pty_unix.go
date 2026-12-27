@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"syscall"
 
 	"github.com/creack/pty"
 )
@@ -33,7 +34,8 @@ func (p *unixPty) Resize(cols, rows int) error {
 }
 func (p *unixPty) Close() error {
 	if p.cmd.Process != nil {
-		_ = p.cmd.Process.Kill()
+		// The shell leads its own process group; end what it started too.
+		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
 	}
 	return p.f.Close()
 }

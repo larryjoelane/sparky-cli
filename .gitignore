@@ -1,1 +1,3 @@
 *.exe
+containers/results/
+containers/.env

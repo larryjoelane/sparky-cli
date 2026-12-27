@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"slices"
@@ -30,6 +31,9 @@ type Session struct {
 
 	end     func() // cleans up after the process, may be nil
 	endOnce sync.Once
+
+	tap    io.Writer     // also receives the output, may be nil
+	exited chan struct{} // closed once Code is known
 
 	pty  Pty
 	mu   sync.Mutex
@@ -71,6 +75,7 @@ func (m *TermManager) start(s *Session, cmdline string, extraEnv []string, cols,
 	m.mu.Lock()
 	m.next++
 	s.ID, s.Created, s.pty, s.done = m.next, time.Now().Unix(), p, make(chan struct{})
+	s.exited = make(chan struct{})
 	m.sessions[s.ID] = s
 	m.mu.Unlock()
 
@@ -80,6 +85,7 @@ func (m *TermManager) start(s *Session, cmdline string, extraEnv []string, cols,
 		s.mu.Lock()
 		s.Exited, s.Code = true, code
 		s.mu.Unlock()
+		close(s.exited)
 		// Give the read loop a moment to flush the final output.
 		time.Sleep(150 * time.Millisecond)
 		p.Close()
@@ -122,6 +128,9 @@ func (s *Session) readLoop() {
 		n, err := s.pty.Read(b)
 		if n > 0 {
 			data := append([]byte(nil), b[:n]...)
+			if s.tap != nil {
+				s.tap.Write(data)
+			}
 			s.mu.Lock()
 			s.buf = append(s.buf, data...)
 			if len(s.buf) > scrollbackBytes {

@@ -18,8 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-
-	webview "github.com/webview/webview_go"
 )
 
 //go:embed web
@@ -119,6 +117,9 @@ func rememberCustom(run string) {
 }
 
 func main() {
+	if code, ok := subcommand(os.Args[1:]); ok {
+		os.Exit(code)
+	}
 	browser := flag.Bool("browser", false, "open in the default browser instead of a native window")
 	port := flag.Int("port", 0, "port to listen on (default: random)")
 	debug := flag.Bool("debug", false, "enable webview devtools")
@@ -170,18 +171,7 @@ func main() {
 		select {}
 	}
 
-	w := webview.New(*debug)
-	defer w.Destroy()
-	w.SetTitle("Sparky Terminal — " + ws.Root())
-	w.SetSize(1500, 950, webview.HintNone)
-	w.Bind("openExternal", func(u string) {
-		if strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
-			openExternal(u)
-		}
-	})
-	w.Bind("setTitle", func(t string) { w.SetTitle(t) })
-	w.Navigate(url)
-	w.Run()
+	openWindow(url, ws.Root(), *debug)
 }
 
 func isHomeOrSystemDir(p string) bool {
