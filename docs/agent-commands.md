@@ -116,6 +116,15 @@ node containers\usage.mjs --balance
 
 The first shows all runs and the second only the latest start. `--balance` also asks OpenRouter what your key has spent.
 
+Every run also prints its cost and where the figure comes from, and saves both in its report:
+
+| Sign-in | Source of the cost |
+|---|---|
+| `openrouter` | **OpenRouter**: what your key was charged during the run |
+| `foundry`, `subscription` | **Claude Code's estimate**, because these give no cost per run |
+
+With `openrouter`, only one run at a time can use the key on this computer, and a run doesn't start if OpenRouter can't be read. Don't use the key for anything else during a run, because that would be counted too. Runs from before this was added show Claude Code's estimate.
+
 ## Options
 
 These work with `agent` and `repo`.

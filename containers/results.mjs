@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { usage } from './agent-log.mjs';
+import { costText } from './cost.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -25,14 +26,14 @@ export function newResults(args) {
   return folder;
 }
 
-// Tokens and cost of a run, for its report. Without the agent's own text.
+// Tokens and time of a run, for its report. The cost comes from cost.mjs.
 export function usageOf(log) {
-  const { summary, refused, ...used } = usage(log);
+  const { summary, refused, cost, ...used } = usage(log);
   return used;
 }
 
-export function usageText(used) {
-  if (used.cost === null) return 'cost unknown, because the agent was cut off before it reported one';
+export function usageText(used, cost) {
+  if (!used.finished) return `${costText(cost)}; tokens unknown, because the agent was cut off`;
   const n = (count) => count.toLocaleString('en-US');
-  return `$${used.cost.toFixed(4)} for ${used.minutes.toFixed(1)} minutes of ${used.models.join(' + ')}; tokens: ${n(used.input)} input, ${n(used.cacheRead)} cache read, ${n(used.cacheWrite)} cache write, ${n(used.output)} output`;
+  return `${costText(cost)}; ${used.minutes.toFixed(1)} minutes of ${used.models.join(' + ')}; tokens: ${n(used.input)} input, ${n(used.cacheRead)} cache read, ${n(used.cacheWrite)} cache write, ${n(used.output)} output`;
 }

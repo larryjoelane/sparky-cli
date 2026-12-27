@@ -33,7 +33,7 @@ In auto mode, a second model reviews many of the agent's commands, including `no
 
 ## What an agent can reach
 
-With `check` and `agent`, each container has a copy of `sample-app`, whose `origin` is a repository inside the same container. Nothing of this computer is mounted except the settings. There are no GitHub credentials, and the container is unprivileged, limited to 2 GB of memory, and removed afterwards. At most two run at a time. `agent` containers do have network access, because the agent needs its model.
+With `check` and `agent`, each container has a copy of `sample-app`, whose `origin` is a repository inside the same container. Nothing of this computer is mounted except the settings. There are no GitHub credentials, and the container is unprivileged, limited to 2 GB of memory, and removed afterwards. At most two run at a time, and only one with `openrouter`, so that the cost of each run is exact. `agent` containers do have network access, because the agent needs its model.
 
 ## Scenarios
 
@@ -97,4 +97,13 @@ node containers/usage.mjs [--last N] [--json] [--balance]
 
 Every run has its own folder in `containers/results`, which git ignores: the command that started it (`command.txt`), a report with its tokens and cost (`.json`), the agent's log, and what the checks printed.
 
-This lists every run with its outcome, time, tokens, cost and refused calls. It only reads the saved logs. `--balance` also asks OpenRouter what your key has spent. The costs are Claude Code's own figures, so the bill can differ a little.
+This lists every run with its outcome, time, tokens, cost and refused calls. It only reads the saved logs. `--balance` also asks OpenRouter what your key has spent. 
+
+Every report shows the cost **and its source**:
+
+| Sign-in | Source |
+|---|---|
+| `openrouter` | OpenRouter: the difference in what your key was charged from before to after the run. If OpenRouter can't be read beforehand, the run doesn't start |
+| `foundry`, `subscription` | Claude Code's estimate, because these give no cost per run |
+
+Use a key only for Sparky's runs. If something else uses it during a run, that is counted too, and the report says that the figure differs from Claude Code's. A run stopped with Ctrl+C leaves no report.

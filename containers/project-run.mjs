@@ -168,9 +168,9 @@ export async function runByRules(repo, rules, task, opt) {
     say(`the agent starts from ${base.commit.slice(0, 7)} on ${base.branch}, without access to GitHub`);
     const done = await doWork({ base, rules, minutes: opt.timeout, port: opt.watch ? 7681 : 0, folder }, (exec, container, before) =>
       runClaude(exec, container, name, task, opt, env, secrets, results, before, instructions(rules)));
-    const { run, log } = done.result, used = usage(log);
-    Object.assign(report, { exit: run.code, usage: usageOf(log), refusals: refusals(log), uncommitted: done.uncommitted });
-    say(usageText(report.usage));
+    const { run, log, cost } = done.result, used = usage(log);
+    Object.assign(report, { exit: run.code, cost, usage: usageOf(log), refusals: refusals(log), uncommitted: done.uncommitted });
+    say(usageText(report.usage, cost));
     for (const x of report.refusals) say(`refused by ${x.by}: ${x.reason.slice(0, 160)}`);
     if (done.uncommitted) say(`not committed, so lost:\n${done.uncommitted}`);
     if (run.code) { say(`the agent stopped with exit ${run.code}, so nothing is published`); return 1; }

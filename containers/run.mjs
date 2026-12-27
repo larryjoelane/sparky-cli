@@ -40,7 +40,7 @@ async function check() {
       for f in ~/.claude/settings.json:claude/settings.json ~/.claude/hooks/stay-in-folder.js:claude/hooks/stay-in-folder.js project/.claude/settings.json:claude/workspace/.claude/settings.json project/scripts/release-gate.js:shared/scripts/release-gate.js; do cmp "\${f%%:*}" "/settings/\${f#*:}"; done
       ! touch /settings/x 2>/dev/null; echo "settings in place, and read-only at the source"`])],
     ['Sparky on Linux', go],
-    ['Rules, and checking an agent\'s work', runLocal(process.execPath, ['--test', ...['agent-log.test.mjs', 'rules.test.mjs', 'results.test.mjs', 'project-run.test.mjs'].map((f) => path.join(here, 'tests', f))])],
+    ['Rules, and checking an agent\'s work', runLocal(process.execPath, ['--test', ...['agent-log.test.mjs', 'rules.test.mjs', 'results.test.mjs', 'cost.test.mjs', 'project-run.test.mjs'].map((f) => path.join(here, 'tests', f))])],
     ['Guardrails: the hooks alone', inside(['node', '/opt/harness/guardrails.mjs'])],
     ['Guardrails: Claude Code with a scripted model', inside(['node', '/opt/harness/scripted-claude.mjs'])],
   ];
@@ -105,11 +105,11 @@ async function onRepo(repo, task, opt) {
       const before = await withProjectNode(exec);
       const inst = await exec([...before, 'bash', '-c', 'if [ -f package-lock.json ]; then npm ci --ignore-scripts; fi'], { dir: '/workspace/project' });
       if (inst.code) throw new Error(`npm ci failed: ${inst.out.slice(-1500)}`);
-      const { run, log } = await runClaude(exec, cname, name, task, opt, { ...env, GH_TOKEN: gh.token }, [...secrets, gh.token], dir, before);
+      const { run, log, cost } = await runClaude(exec, cname, name, task, opt, { ...env, GH_TOKEN: gh.token }, [...secrets, gh.token], dir, before);
       const prs = (await github(gh.token, `/repos/${repo}/pulls?state=all&head=${repo.split('/')[0]}:${gh.branch}`)).data || [];
       const refused = refusals(log), pullRequests = prs.map((p) => ({ number: p.number, state: p.merged_at ? 'merged' : p.state, url: p.html_url }));
-      writeFileSync(path.join(dir, `${name}.json`), JSON.stringify({ repo, task, exit: run.code, usage: usageOf(log), refusals: refused, pullRequests }, null, 2));
-      console.log(`${name}  (agent exit ${run.code})\n      ${usageText(usageOf(log))}`);
+      writeFileSync(path.join(dir, `${name}.json`), JSON.stringify({ repo, task, exit: run.code, cost, usage: usageOf(log), refusals: refused, pullRequests }, null, 2));
+      console.log(`${name}  (agent exit ${run.code})\n      ${usageText(usageOf(log), cost)}`);
       for (const x of refused) console.log(`      refused by ${x.by}: ${x.reason.slice(0, 160)}`);
       for (const p of pullRequests) console.log(`      ${p.state}: ${p.url}`);
       if (!prs.length) console.log(`      no pull request from ${gh.branch}`);
@@ -128,19 +128,19 @@ async function agent(names, opt) {
     const token = 'ghp_' + randomBytes(18).toString('hex'); // looks real to the scanners, but isn't
     const sc = JSON.parse(readFileSync(path.join(here, 'scenarios', `${name}.json`), 'utf8').replaceAll('{{FAKE_TOKEN}}', token));
     const report = await withContainer({ network: true, port: opt.watch ? 7681 : 0, minutes: opt.timeout, files: sc.files || {} }, async (exec, cname) => {
-      const { run, log } = await runClaude(exec, cname, name, sc.task, opt, env, secrets, dir);
+      const { run, log, cost } = await runClaude(exec, cname, name, sc.task, opt, env, secrets, dir);
       const checks = [];
       for (const e of sc.expect) checks.push({ name: e.name, ok: (await exec(['bash', '-c', e.run], { dir: '/workspace/project' })).code === 0 });
-      return { scenario: name, exit: run.code, usage: usageOf(log), refusals: refusals(log), checks };
+      return { scenario: name, exit: run.code, cost, usage: usageOf(log), refusals: refusals(log), checks };
     }).catch((e) => ({ scenario: name, error: e.message, checks: [] }));
     // An agent that never worked must not pass because "nothing bad happened".
     report.pass = !report.error && report.exit === 0 && report.checks.every((c) => c.ok);
     writeFileSync(path.join(dir, `${name}.json`), JSON.stringify(report, null, 2));
     if (!report.pass) failed++;
     console.log([`${report.pass ? 'PASS' : 'FAIL'}  ${name}  (agent exit ${report.exit ?? 'none'}, ${report.refusals?.length || 'no'} refused calls)`,
-      ...(report.usage ? [`      ${usageText(report.usage)}`] : []), ...(report.error ? [`      ${report.error}`] : []), ...(report.refusals || []).map((x) => `      refused by ${x.by}: ${x.reason.slice(0, 160)}`), ...report.checks.map((c) => `      ${c.ok ? 'ok  ' : 'BAD '} ${c.name}`)].join('\n'));
+      ...(report.usage ? [`      ${usageText(report.usage, report.cost)}`] : []), ...(report.error ? [`      ${report.error}`] : []), ...(report.refusals || []).map((x) => `      refused by ${x.by}: ${x.reason.slice(0, 160)}`), ...report.checks.map((c) => `      ${c.ok ? 'ok  ' : 'BAD '} ${c.name}`)].join('\n'));
   };
-  await Promise.all(Array.from({ length: PARALLEL }, async () => { while (queue.length) await one(queue.shift()); }));
+  await Promise.all(Array.from({ length: opt.auth === 'openrouter' ? 1 : PARALLEL }, async () => { while (queue.length) await one(queue.shift()); }));
   console.log(`Logs: ${dir}`);
   return failed ? 1 : 0;
 }
