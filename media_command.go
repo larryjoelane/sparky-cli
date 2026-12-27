@@ -34,11 +34,13 @@ func isMediaCommand(program string) bool {
 
 var installMedia sync.Mutex
 
+var mediaProgram = os.Executable // tests use another one
+
 // installMediaCommand puts the command in a folder of its own and returns that folder.
 func installMediaCommand() (string, error) {
 	installMedia.Lock()
 	defer installMedia.Unlock()
-	self, err := os.Executable()
+	self, err := mediaProgram()
 	if err != nil {
 		return "", err
 	}

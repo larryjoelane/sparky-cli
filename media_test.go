@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,12 +14,25 @@ import (
 	"time"
 )
 
-// The installed command is a copy of the running program, which is this test here.
+// Tests that open a terminal don't need the command. Copying the test program for them makes
+// Windows hold on to it, probably to scan it, and "go test" then fails to delete it.
 func TestMain(m *testing.M) {
-	if isMediaCommand(os.Args[0]) {
-		os.Exit(mediaCommand(os.Args[1:], os.Stdout, os.Stderr))
-	}
+	mediaProgram = func() (string, error) { return "", errors.New("no command in this test") }
 	os.Exit(m.Run())
+}
+
+// useRealCommand builds Sparky, without its window, for the command to be a copy of.
+func useRealCommand(t *testing.T) {
+	t.Helper()
+	program := filepath.Join(t.TempDir(), "sparky.exe")
+	build := exec.Command("go", "build", "-tags", "headless", "-o", program, ".")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	old := mediaProgram
+	mediaProgram = func() (string, error) { return program, nil }
+	t.Cleanup(func() { mediaProgram = old })
 }
 
 const fluxKlein, otherModel, mediaSecret = "black-forest-labs/flux-3-image-klein", "maker/other", "sk-or-v1-media-3333"
@@ -167,6 +181,7 @@ func TestMediaPass(t *testing.T) {
 
 // Runs the same checks on the command for this computer and on the one in Pi's container.
 func TestMediaCommand(t *testing.T) {
+	useRealCommand(t) // before the home folder changes, which holds Go's cache
 	for _, version := range []string{"this computer", "container"} {
 		t.Run(version, func(t *testing.T) {
 			s := newMediaSetup(t)
@@ -276,6 +291,7 @@ func TestMediaCostIsNeverGuessed(t *testing.T) {
 
 // An agent's terminal can run the command without knowing where it is.
 func TestMediaInTerminal(t *testing.T) {
+	useRealCommand(t)
 	s := newMediaSetup(t)
 	s.turnOn("1", fluxKlein)
 	work, _ := json.Marshal(filepath.Join(s.home, "work"))
