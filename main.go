@@ -33,14 +33,15 @@ type Profile struct {
 }
 
 type Config struct {
-	Shell      string    `json:"shell"`
-	FontFamily string    `json:"fontFamily"`
-	FontSize   int       `json:"fontSize"`
-	Profiles   []Profile `json:"profiles"`
-	LastRoot   string    `json:"lastRoot"`
-	Recent     []string  `json:"recent"`
-	ContextDir string    `json:"contextDir"`     // where the list of agent sessions is kept
-	Custom     []string  `json:"customCommands"` // recently used custom commands
+	Shell      string      `json:"shell"`
+	FontFamily string      `json:"fontFamily"`
+	FontSize   int         `json:"fontSize"`
+	Profiles   []Profile   `json:"profiles"`
+	LastRoot   string      `json:"lastRoot"`
+	Recent     []string    `json:"recent"`
+	ContextDir string      `json:"contextDir"`     // where the list of agent sessions is kept
+	Custom     []string    `json:"customCommands"` // recently used custom commands
+	Media      MediaConfig `json:"media"`
 }
 
 var (
@@ -67,6 +68,7 @@ func loadConfig() {
 			{Name: "Antigravity (continue)", Run: "agy --continue", Resume: true},
 		},
 		ContextDir: "~/sparky",
+		Media:      defaultMedia(),
 	}
 	if b, err := os.ReadFile(cfgPath); err == nil {
 		// Decoding onto the default profiles would leak their fields, such as
@@ -117,6 +119,9 @@ func rememberCustom(run string) {
 }
 
 func main() {
+	if isMediaCommand(os.Args[0]) {
+		os.Exit(mediaCommand(os.Args[1:], os.Stdout, os.Stderr))
+	}
 	if code, ok := subcommand(os.Args[1:]); ok {
 		os.Exit(code)
 	}
@@ -191,6 +196,7 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 	mux := http.NewServeMux()
 	projects := &Projects{}
 	router := NewOpenRouter()
+	media := NewMedia(router)
 	static, _ := fs.Sub(webFS, "web")
 	mux.Handle("/", http.FileServer(http.FS(static)))
 
@@ -406,6 +412,8 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 			return
 		}
 		var s *Session
+		pass, revoke := media.Issue(prof.Name, dir)
+		_, port, _ := net.SplitHostPort(r.Host)
 		if req.Key != "" {
 			var secret, cmdline string
 			var env []string
@@ -414,12 +422,15 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 				cmdline, env, end, err = sandboxStart(dir, secret, req.Resume)
 			}
 			if err == nil {
-				s, err = terms.start(&Session{Name: prof.Name, Cwd: dir, Project: proj.ID, Key: req.Key, end: end}, cmdline, env, req.Cols, req.Rows)
+				env = append(env, mediaSandboxEnv(port, pass)...)
+				both := func() { revoke(); end() }
+				s, err = terms.start(&Session{Name: prof.Name, Cwd: dir, Project: proj.ID, Key: req.Key, end: both}, cmdline, env, req.Cols, req.Rows)
 			}
 		} else {
-			s, err = terms.Start(prof.Name, shell, dir, prof.Run, proj.ID, req.Cols, req.Rows)
+			s, err = terms.start(&Session{Name: prof.Name, Cwd: dir, Project: proj.ID, Run: prof.Run, end: revoke}, shell, mediaEnv(port, pass), req.Cols, req.Rows)
 		}
 		if err != nil {
+			revoke()
 			httpErr(w, err)
 			return
 		}
@@ -481,6 +492,21 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 	mux.HandleFunc("GET /api/openrouter/login", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, router.LoginStatus(r.URL.Query().Get("state")))
 	})
+	mux.HandleFunc("GET /api/media", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, mediaConfig())
+	})
+	mux.HandleFunc("POST /api/media", func(w http.ResponseWriter, r *http.Request) {
+		var req MediaConfig
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			httpErr(w, err)
+			return
+		}
+		if err := media.Configure(r.Context(), req); err != nil {
+			httpErr(w, err)
+			return
+		}
+		writeJSON(w, mediaConfig())
+	})
 	mux.HandleFunc("GET /api/projects", func(w http.ResponseWriter, r *http.Request) {
 		list, err := projects.List()
 		if err != nil {
@@ -530,6 +556,10 @@ func newMux(ws *Workspace, terms *TermManager, token string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "GET" && r.URL.Path == "/openrouter/callback" {
 			router.Callback(w, r) // checks its own one-time state
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/media/") {
+			media.ServeHTTP(w, r) // checks the pass of the session that asks
 			return
 		}
 		if t := r.URL.Query().Get("t"); t != "" && subtle.ConstantTimeCompare([]byte(t), []byte(token)) == 1 {

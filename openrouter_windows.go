@@ -58,8 +58,8 @@ if ($LASTEXITCODE) {
   & $d build -t $env:SPARKY_IMAGE $env:SPARKY_BUILD
   if ($LASTEXITCODE) { exit 1 }
 }
-$pi = @('pi'); if ($env:SPARKY_RESUME) { $pi += $env:SPARKY_RESUME }
-& $d run --rm -it --init --name $env:SPARKY_NAME --cap-drop ALL --security-opt no-new-privileges -e OPENROUTER_API_KEY -e TERM=xterm-256color -e COLORTERM=truecolor -v $env:SPARKY_MOUNT -v $env:SPARKY_STATE $env:SPARKY_IMAGE @pi
+$pi = @('pi'); if ($env:SPARKY_SKILL) { $pi += $env:SPARKY_SKILL -split ' ' }; if ($env:SPARKY_RESUME) { $pi += $env:SPARKY_RESUME }
+& $d run --rm -it --init --name $env:SPARKY_NAME --cap-drop ALL --security-opt no-new-privileges -e OPENROUTER_API_KEY -e SPARKY_MEDIA_URL -e SPARKY_MEDIA_PASS -e TERM=xterm-256color -e COLORTERM=truecolor -v $env:SPARKY_MOUNT -v $env:SPARKY_STATE $env:SPARKY_IMAGE @pi
 exit $LASTEXITCODE
 `
 

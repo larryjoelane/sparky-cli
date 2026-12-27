@@ -48,10 +48,14 @@ func (p *unixPty) Wait() (int, error) {
 }
 
 func defaultShell() string {
-	if s := os.Getenv("SHELL"); s != "" {
-		return s + " -l"
+	shell := os.Getenv("SHELL")
+	if shell == "" {
+		shell = "/bin/bash"
 	}
-	return "/bin/bash -l"
+	if runtime.GOOS == "darwin" {
+		return shell + " -l" // apps on macOS start without the user's PATH
+	}
+	return shell // a login shell can reset PATH, which would hide sparky-media
 }
 
 func openExternal(url string) {

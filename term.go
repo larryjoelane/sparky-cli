@@ -55,10 +55,6 @@ type TermManager struct {
 
 func NewTermManager() *TermManager { return &TermManager{sessions: map[int]*Session{}} }
 
-func (m *TermManager) Start(name, cmdline, dir, initial, project string, cols, rows int) (*Session, error) {
-	return m.start(&Session{Name: name, Cwd: dir, Project: project, Run: initial}, cmdline, nil, cols, rows)
-}
-
 func (m *TermManager) start(s *Session, cmdline string, extraEnv []string, cols, rows int) (*Session, error) {
 	if cols <= 0 {
 		cols = 120

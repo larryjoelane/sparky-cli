@@ -1,0 +1,56 @@
+#!/usr/bin/env node
+// The sparky-media command inside Pi's container. media_command.go is the same command for this computer.
+const fs = require('node:fs');
+const path = require('node:path');
+const { parseArgs } = require('node:util');
+
+const USAGE = `usage:
+  sparky-media models
+  sparky-media image --out FILE [--model ID] [--aspect 16:9] [--size 1K] [--force] "what the image shows"`;
+const FORMATS = { '.png': 'png', '.jpg': 'jpeg', '.jpeg': 'jpeg', '.webp': 'webp' };
+const dollars = (n, digits) => '$' + n.toFixed(digits);
+
+async function askSparky(method, where, body) {
+  const base = process.env.SPARKY_MEDIA_URL;
+  if (!base) throw new Error('this only works in a session that was started by Sparky');
+  let res;
+  try {
+    res = await fetch(base + where, { method, body: body && JSON.stringify(body), headers: { authorization: `Bearer ${process.env.SPARKY_MEDIA_PASS}` }, signal: AbortSignal.timeout(360_000) });
+  } catch (e) { throw new Error(`could not reach Sparky: ${e.cause?.message || e.message}`); }
+  if (!res.ok) throw new Error((await res.text()).trim());
+  return res.json();
+}
+
+async function image(args) {
+  const text = { type: 'string' };
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { out: text, model: text, aspect: text, size: text, force: { type: 'boolean' } } });
+  const { out, model, aspect, size, force } = values;
+  if (positionals.length !== 1) throw new Error('give one prompt, in quotes');
+  if (!out) throw new Error('--out is needed: the file to save the image in');
+  const format = FORMATS[path.extname(out).toLowerCase()];
+  if (!format) throw new Error('--out must end with .png, .jpg, .jpeg or .webp');
+  if (fs.existsSync(out) && !force) throw new Error(`${out} already exists. Use --force to replace it`);
+  // Made before asking, so nobody pays for an image that can't be saved.
+  const tmp = path.join(path.dirname(out), `.sparky-media-${process.pid}-${Date.now()}`);
+  fs.writeFileSync(tmp, '', { flag: 'wx' });
+  try {
+    const got = await askSparky('POST', '/media/image', { model: model || '', prompt: positionals[0], aspect_ratio: aspect, resolution: size, output_format: format });
+    const bytes = Buffer.from(got.image, 'base64');
+    fs.writeFileSync(tmp, bytes);
+    fs.renameSync(tmp, out);
+    console.log(`saved ${out} (${got.type}, ${Math.ceil(bytes.length / 1024)} KB)`);
+    console.log(`cost: ${dollars(got.cost, 4)}, source: OpenRouter; model: ${got.model}; this session: ${dollars(got.spent, 4)} of ${dollars(got.limit, 2)}`);
+    if (got.type !== `image/${format}`) console.log(`note: the model made ${got.type}, which doesn't match the file's name`);
+    if (got.note) console.log(`note: ${got.note}`);
+  } finally { fs.rmSync(tmp, { force: true }); }
+}
+
+async function main([command, ...args]) {
+  if (!command || command === 'help' || command === '-h' || command === '--help' || args.includes('--help')) return console.log(USAGE);
+  if (command === 'image') return image(args);
+  if (command !== 'models') throw new Error(`unknown command "${command}"\n${USAGE}`);
+  const got = await askSparky('GET', '/media/models');
+  console.log(`${got.models.join('\n')}\nThe first is the default. This session has spent ${dollars(got.spent, 4)} of ${dollars(got.limit, 2)}.`);
+}
+
+main(process.argv.slice(2)).catch((e) => { console.error(`sparky-media: ${e.message}`); process.exitCode = 1; });

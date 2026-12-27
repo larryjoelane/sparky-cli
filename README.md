@@ -67,7 +67,23 @@ Pi doesn't ask before it runs commands or changes files, so it runs in a Docker 
 
 On Windows, saved keys are encrypted with your Windows account in `openrouter-keys.json`, next to the config file. On other systems the file is only readable by you, but not encrypted.
 
-The list is stored in `projects.json` in the context folder (`contextDir` in the config, `~/sparky` by default).
+The list of sessions is stored in `projects.json` in the context folder (`contextDir` in the config, `~/sparky` by default).
+
+### Images
+
+Image models such as FLUX can't run an agent, so they aren't in Pi's `/model` list. Agents can use them through Sparky instead. Choose **Image Models…** in a **+** menu, then **Turn On…**, and pick the OpenRouter key that pays for the images. Then ask for an image in a Claude, Antigravity or Pi session, or run the command yourself in any Sparky terminal:
+
+```
+sparky-media image --out tank.png --aspect 16:9 --size 1K "a tank seen from above"
+sparky-media models
+```
+
+- **You decide what can be spent.** Each session may spend $1 unless you change it in the same menu. Sparky checks this before each image, so the last one can go slightly over.
+- **Only the models you allow can be used.** FLUX 3 Image Klein is allowed at first. Add others from [OpenRouter's image models](https://openrouter.ai/models?output_modalities=image) in the menu.
+- **The cost comes from OpenRouter.** The command prints it for every image, and `media-usage.jsonl` in the context folder keeps a list. If the cost of a request can't be known, that session can't make more images.
+- **Agents don't get the key.** Each session has its own pass, which only works for images and ends with the session.
+
+Turning images on adds a short instruction file, `skills/sparky-media/SKILL.md`, to `~/.claude` and `~/.gemini/config` so that Claude and Antigravity know the command. Turning them off removes it. Restart agents that were already running. Pi gets the same instructions in its container, and needs Docker Desktop to reach Sparky.
 
 ## Keys
 
