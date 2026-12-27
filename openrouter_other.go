@@ -15,6 +15,6 @@ const sandboxScript = `d=$SPARKY_DOCKER
   echo "Building the sandbox. This happens once and can take a few minutes..."
   "$d" build -t "$SPARKY_IMAGE" "$SPARKY_BUILD" || exit 1
 }
-exec "$d" run --rm -it --init --name "$SPARKY_NAME" --cap-drop ALL --security-opt no-new-privileges -e OPENROUTER_API_KEY -e TERM=xterm-256color -e COLORTERM=truecolor -v "$SPARKY_MOUNT" -v "$SPARKY_STATE" "$SPARKY_IMAGE" pi $SPARKY_RESUME`
+exec "$d" run --rm -it --init --name "$SPARKY_NAME" --cap-drop ALL --security-opt no-new-privileges -e OPENROUTER_API_KEY -e SPARKY_MEDIA_URL -e SPARKY_MEDIA_PASS -e TERM=xterm-256color -e COLORTERM=truecolor -v "$SPARKY_MOUNT" -v "$SPARKY_STATE" "$SPARKY_IMAGE" pi $SPARKY_SKILL $SPARKY_RESUME`
 
 func sandboxCommand() string { return "/bin/sh -c '" + sandboxScript + "'" }

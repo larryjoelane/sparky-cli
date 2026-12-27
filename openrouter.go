@@ -28,7 +28,7 @@ import (
 // in a container that sees the chosen folder and nothing else of this computer.
 const openRouterAgent = "OpenRouter (Pi)"
 
-//go:embed sandbox/Dockerfile
+//go:embed sandbox
 var sandboxFS embed.FS
 
 const (
@@ -343,20 +343,24 @@ func sandboxStart(dir, secret string, resume bool) (cmdline string, env []string
 	if err != nil {
 		return "", nil, nil, errors.New("OpenRouter sessions run in a sandbox that needs Docker. Install Docker Desktop and try again")
 	}
-	file, err := sandboxFS.ReadFile("sandbox/Dockerfile")
-	if err != nil {
-		return "", nil, nil, err
-	}
-	file = bytes.ReplaceAll(file, []byte("\r\n"), []byte("\n")) // depends on how git checked it out
-	// The build context holds only the Dockerfile. The tag follows its contents, so a changed one is rebuilt.
+	// The build context holds only these files. The tag follows their contents, so a change is rebuilt.
 	build := filepath.Join(filepath.Dir(cfgPath), "sandbox")
 	if err := os.MkdirAll(build, 0o755); err != nil {
 		return "", nil, nil, err
 	}
-	if err := os.WriteFile(filepath.Join(build, "Dockerfile"), file, 0o644); err != nil {
-		return "", nil, nil, err
+	sum := sha256.New()
+	for _, f := range []string{"Dockerfile", mediaCommandName, "SKILL.md"} {
+		text, err := sandboxFS.ReadFile("sandbox/" + f)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		text = bytes.ReplaceAll(text, []byte("\r\n"), []byte("\n")) // depends on how git checked it out
+		if err := os.WriteFile(filepath.Join(build, f), text, 0o644); err != nil {
+			return "", nil, nil, err
+		}
+		sum.Write(text)
 	}
-	tag := sha256.Sum256(file)
+	tag := sum.Sum(nil)
 	name := "sparky-pi-" + randomHex(6)
 	env = []string{
 		"OPENROUTER_API_KEY=" + secret,

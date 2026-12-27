@@ -642,7 +642,7 @@ $('#sessions').addEventListener('contextmenu', (e) => {
   const p = Projects.get(e.target.closest('.row')?.dataset.id);
   if (p) Projects.menu(p, e.clientX, e.clientY);
 });
-$('#newSessBtn').onclick = (e) => showMenu($('#ctx'), e.clientX, e.clientY, Projects.newItems());
+$('#newSessBtn').onclick = (e) => showMenu($('#ctx'), e.clientX, e.clientY, [...Projects.newItems(), '-', ImageModels.item()]);
 
 /* ---------------- OpenRouter (Pi in a sandbox) ---------------- */
 const OpenRouter = {
@@ -712,6 +712,44 @@ const OpenRouter = {
         if (s.key) { toast('OpenRouter key added'); return s.key; }
       }
     } catch (err) { toast(err.message, true); }
+  },
+};
+
+/* ---------------- image models, for agents to use through sparky-media ---------------- */
+const ImageModels = {
+  item() { return { label: 'Image Models…', key: 'for agents', run: () => this.open() }; },
+  async open() {
+    let set;
+    try { set = await api('GET', '/api/media'); } catch (err) { toast(err.message, true); return; }
+    if (!set.key) {
+      OpenRouter.menu([{ hint: 'Agents can make images with an OpenRouter key you choose' },
+        { label: 'Turn On…', key: `$${set.limit.toFixed(2)} for each session`, run: () => this.pickKey(set) }]);
+      return;
+    }
+    OpenRouter.menu([{ hint: 'Agents can make images: ask for one in any session' },
+      { label: 'Allowed Models…', key: String(set.models.length), run: () => this.models(set) },
+      { label: 'Limit for Each Session…', key: '$' + set.limit.toFixed(2), run: () => this.limit(set) },
+      { label: 'Use Another Key…', run: () => this.pickKey(set) }, '-',
+      { label: 'Turn Off', run: () => this.save({ ...set, key: '' }, 'Agents can no longer make images') }]);
+  },
+  async save(set, done) {
+    try { await api('POST', '/api/media', set); toast(done); } catch (err) { toast(err.message, true); }
+    Focus.back();
+  },
+  async pickKey(set) {
+    const key = await OpenRouter.pickKey();
+    if (key) await this.save({ ...set, key }, 'Agents can make images. Restart ones that are already running');
+    else Focus.back();
+  },
+  async models(set) {
+    const list = await promptModal('Image models from openrouter.ai, separated by commas. The first is the default', set.models.join(', '));
+    if (list) await this.save({ ...set, models: list.split(',') }, 'Allowed models saved');
+    else Focus.back();
+  },
+  async limit(set) {
+    const dollars = await promptModal('US dollars that each session may spend on images', String(set.limit));
+    if (dollars) await this.save({ ...set, limit: Number(dollars.replace('$', '')) || 0 }, 'Limit saved');
+    else Focus.back();
   },
 };
 
@@ -935,7 +973,7 @@ const Terms = {
   },
   showProfiles() {
     const items = Projects.profiles().filter((p) => !p.run).map((p) => ({ label: p.name, key: 'shell', run: () => this.create(p.i) }));
-    items.push('-', { hint: 'New agent session' }, ...Projects.newItems(), '-', { hint: 'Edit profiles in ' + S.configPath });
+    items.push('-', { hint: 'New agent session' }, ...Projects.newItems(), '-', ImageModels.item(), { hint: 'Edit profiles in ' + S.configPath });
     showMenu($('#profileMenu'), null, null, items);
   },
 };
